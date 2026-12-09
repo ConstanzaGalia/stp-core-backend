@@ -38,6 +38,7 @@ import {
   ImportWorkoutCsvPreviewDto,
   ImportWorkoutCsvConfirmDto,
 } from './dto/workout-template.dto';
+import { CopySessionDto, CopyWeekDto } from './dto/copy-session.dto';
 
 @Controller('training-planner')
 @UseGuards(AuthGuard('jwt'))
@@ -322,6 +323,12 @@ export class TrainingPlannerController {
 
   // ── Sessions ──────────────────────────────────────────────────────────────
 
+  @Post('weeks/copy')
+  async copyWeek(@Body() body: CopyWeekDto, @GetUser() user: User) {
+    this.assertCanModify(user);
+    return this.service.copyWeek(body, user);
+  }
+
   @Get('sessions')
   async listSessions(
     @Query('athleteId') athleteId: string,
@@ -426,6 +433,16 @@ export class TrainingPlannerController {
   ) {
     this.assertCanModify(user);
     return this.service.publishSession(sessionId, body.athleteId, user);
+  }
+
+  @Post('sessions/:id/copy')
+  async copySession(
+    @Param('id') sessionId: string,
+    @Body() body: CopySessionDto,
+    @GetUser() user: User,
+  ) {
+    this.assertCanModify(user);
+    return this.service.copySession(sessionId, body, user);
   }
 
   @Patch('sessions/:id/completion')

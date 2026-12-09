@@ -59,6 +59,18 @@ import {
 import { matchExerciseName } from './exercise-name-match.util';
 import { parseWorkoutCsv } from './workout-csv-import.util';
 import {
+  CopySessionDto,
+  CopyWeekDto,
+} from './dto/copy-session.dto';
+import {
+  buildCopiedWeekLabel,
+  cloneBlocksForCopy,
+  countSessionsWithSafetyConflicts,
+  findMacroWeekById,
+  mapCopiedSessionDate,
+  nextSessionOrdinal,
+} from './session-copy.util';
+import {
   EXERCISE_PUBLISHER_COMPANY_IDS,
   isExercisePublisherCompany,
 } from '../exercise/exercise.constants';
@@ -1134,6 +1146,295 @@ export class TrainingPlannerService {
       `[session] soft-deleted ${sessionId} athlete=${athleteId} by=${actor?.id ?? 'unknown'}`,
     );
     return true;
+  }
+
+  /**
+   * Copia una sesión a la semana/fecha de otro (o el mismo) atleta.
+   * Queda en draft; no copia feedback, asistencia ni vínculo a programa grupal.
+   */
+  async copySession(sessionId: string, dto: CopySessionDto, actor: User) {
+    await this.assertCanAccessTrainingAthlete(actor, dto.sourceAthleteId, true);
+    await this.assertCanAccessTrainingAthlete(actor, dto.targetAthleteId, true);
+    const targetWeek = await this.resolveCopyTargetWeek(dto);
+
+    const source = await this.sessionRepo.findOne({
+      where: { id: sessionId, athleteId: dto.sourceAthleteId },
+    });
+    if (!source) throw new NotFoundException('Sesión no encontrada');
+
+    const scheduledDate = this.clampCopiedDate(dto.scheduledDate, targetWeek);
+    const existingOnDay = await this.findSessionsOnDate(
+      dto.targetAthleteId,
+      dto.targetMacroWeekId,
+      scheduledDate,
+    );
+    const replaceExisting = dto.replaceExisting === true;
+    if (existingOnDay.length > 0 && !replaceExisting) {
+      throw new ConflictException(
+        `Ese día ya tiene ${existingOnDay.length} sesión(es). Confirmá el reemplazo.`,
+      );
+    }
+
+    const replacedSessionIds: string[] = [];
+    if (replaceExisting && existingOnDay.length > 0) {
+      replacedSessionIds.push(...existingOnDay.map((row) => row.id));
+      await this.softDeleteSessionsForCopy(existingOnDay, actor);
+    }
+
+    const sessionOrdinal =
+      replaceExisting && existingOnDay.length > 0
+        ? Math.min(
+            ...existingOnDay.map((row) =>
+              Number.isFinite(row.sessionOrdinal) ? row.sessionOrdinal : 1,
+            ),
+          )
+        : nextSessionOrdinal(
+            existingOnDay.map((row) =>
+              Number.isFinite(row.sessionOrdinal) ? row.sessionOrdinal : 1,
+            ),
+          );
+
+    const saved = await this.materializeCopiedSession({
+      source,
+      actor,
+      targetAthleteId: dto.targetAthleteId,
+      targetMacroPlanId: dto.targetMacroPlanId,
+      targetMacroWeekId: dto.targetMacroWeekId,
+      weekStartDate: targetWeek.startDate,
+      weekLabel: buildCopiedWeekLabel(targetWeek),
+      scheduledDate,
+      sessionOrdinal,
+      phase: targetWeek.phase ?? source.phase ?? 'adaptacion',
+      weekType: targetWeek.weekType ?? source.weekType ?? 'carga',
+    });
+
+    return this.buildCopyResult([saved], replacedSessionIds);
+  }
+
+  /**
+   * Copia todas las sesiones de una semana a la semana destino de otro (o el mismo) atleta.
+   */
+  async copyWeek(dto: CopyWeekDto, actor: User) {
+    await this.assertCanAccessTrainingAthlete(actor, dto.sourceAthleteId, true);
+    await this.assertCanAccessTrainingAthlete(actor, dto.targetAthleteId, true);
+    const targetWeek = await this.resolveCopyTargetWeek(dto);
+
+    const sourceSessions = await this.sessionRepo.find({
+      where: {
+        athleteId: dto.sourceAthleteId,
+        macroWeekId: dto.sourceMacroWeekId,
+      },
+      order: { scheduledDate: 'ASC', sessionOrdinal: 'ASC' },
+    });
+    if (sourceSessions.length === 0) {
+      throw new BadRequestException(
+        'No hay sesiones para copiar en esa semana.',
+      );
+    }
+
+    const existingTarget = await this.sessionRepo.find({
+      where: {
+        athleteId: dto.targetAthleteId,
+        macroWeekId: dto.targetMacroWeekId,
+      },
+    });
+    const replaceExisting = dto.replaceExisting === true;
+    if (existingTarget.length > 0 && !replaceExisting) {
+      throw new ConflictException(
+        `La semana destino ya tiene ${existingTarget.length} sesión(es). Confirmá el reemplazo.`,
+      );
+    }
+
+    const replacedSessionIds: string[] = [];
+    if (replaceExisting && existingTarget.length > 0) {
+      replacedSessionIds.push(...existingTarget.map((row) => row.id));
+      await this.softDeleteSessionsForCopy(existingTarget, actor);
+    }
+
+    const weekLabel = buildCopiedWeekLabel(targetWeek);
+    const savedSessions: STPSessionInstance[] = [];
+    for (let index = 0; index < sourceSessions.length; index += 1) {
+      const source = sourceSessions[index];
+      const scheduledDate = mapCopiedSessionDate({
+        sourceScheduledDate: source.scheduledDate,
+        sourceWeekStartDate: source.weekStartDate || targetWeek.startDate,
+        targetWeekStartDate: targetWeek.startDate,
+        targetWeekEndDate: targetWeek.endDate,
+      });
+      const saved = await this.materializeCopiedSession({
+        source,
+        actor,
+        targetAthleteId: dto.targetAthleteId,
+        targetMacroPlanId: dto.targetMacroPlanId,
+        targetMacroWeekId: dto.targetMacroWeekId,
+        weekStartDate: targetWeek.startDate,
+        weekLabel,
+        scheduledDate,
+        sessionOrdinal: index + 1,
+        phase: targetWeek.phase ?? source.phase ?? 'adaptacion',
+        weekType: targetWeek.weekType ?? source.weekType ?? 'carga',
+      });
+      savedSessions.push(saved);
+    }
+
+    return this.buildCopyResult(savedSessions, replacedSessionIds);
+  }
+
+  private async resolveCopyTargetWeek(dto: {
+    targetAthleteId: string;
+    targetMacroPlanId: string;
+    targetMacroWeekId: string;
+  }) {
+    await this.assertIndividualSessionMacroAnchor({
+      athleteId: dto.targetAthleteId,
+      macroPlanId: dto.targetMacroPlanId,
+      macroWeekId: dto.targetMacroWeekId,
+      groupProgramId: null,
+    });
+    const plan = await this.macroPlanRepo.findOne({
+      where: { id: dto.targetMacroPlanId, athleteId: dto.targetAthleteId },
+    });
+    if (!plan) {
+      throw new BadRequestException(
+        'El plan macro no pertenece a este atleta o no existe.',
+      );
+    }
+    const week = findMacroWeekById(
+      Array.isArray(plan.weeks) ? plan.weeks : [],
+      dto.targetMacroWeekId,
+    );
+    if (!week) {
+      throw new BadRequestException(
+        'La semana destino no pertenece al plan macro.',
+      );
+    }
+    return week;
+  }
+
+  private clampCopiedDate(
+    scheduledDate: string,
+    week: { startDate: string; endDate: string },
+  ): string {
+    const ymd = (toDateOnlyKey(scheduledDate) ?? scheduledDate).slice(0, 10);
+    if (ymd < week.startDate) return week.startDate;
+    if (ymd > week.endDate) return week.endDate;
+    return ymd;
+  }
+
+  private async findSessionsOnDate(
+    athleteId: string,
+    macroWeekId: string,
+    scheduledDate: string,
+  ): Promise<STPSessionInstance[]> {
+    const dateKey = (toDateOnlyKey(scheduledDate) ?? scheduledDate).slice(0, 10);
+    const weekSessions = await this.sessionRepo.find({
+      where: { athleteId, macroWeekId },
+    });
+    return weekSessions.filter((row) => {
+      const rowDate = (toDateOnlyKey(row.scheduledDate) ?? row.scheduledDate).slice(
+        0,
+        10,
+      );
+      return rowDate === dateKey;
+    });
+  }
+
+  private async softDeleteSessionsForCopy(
+    sessions: STPSessionInstance[],
+    actor: User,
+  ): Promise<void> {
+    const ids = sessions.map((row) => row.id).filter(Boolean);
+    if (ids.length === 0) return;
+    await this.sessionRepo.update(
+      { id: In(ids) },
+      {
+        deletedByUserId: actor.id,
+        deletedByName: formatStaffDisplayName(actor),
+        deletedReason: 'replaced_by_copy',
+      },
+    );
+    await this.sessionRepo.softDelete({ id: In(ids) });
+    this.logger.warn(
+      `[session] soft-deleted ${ids.join(',')} reason=replaced_by_copy by=${actor.id}`,
+    );
+  }
+
+  private async materializeCopiedSession(params: {
+    source: STPSessionInstance;
+    actor: User;
+    targetAthleteId: string;
+    targetMacroPlanId: string;
+    targetMacroWeekId: string;
+    weekStartDate: string;
+    weekLabel: string;
+    scheduledDate: string;
+    sessionOrdinal: number;
+    phase: string;
+    weekType: string;
+  }): Promise<STPSessionInstance> {
+    const blocks = cloneBlocksForCopy(
+      Array.isArray(params.source.blocks) ? params.source.blocks : [],
+    );
+    const safety = await this.evaluateSessionSafety(
+      params.targetAthleteId,
+      blocks,
+    );
+    const displayName = formatStaffDisplayName(params.actor);
+    const entity = this.sessionRepo.create({
+      id: `session-${randomUUID()}`,
+      athleteId: params.targetAthleteId,
+      macroPlanId: params.targetMacroPlanId,
+      macroWeekId: params.targetMacroWeekId,
+      weekStartDate: params.weekStartDate,
+      weekLabel: params.weekLabel,
+      sessionOrdinal: params.sessionOrdinal,
+      scheduledDate: params.scheduledDate,
+      phase: params.phase,
+      weekType: params.weekType,
+      pattern: params.source.pattern,
+      templateId: params.source.templateId ?? 'libre',
+      templateDayId: params.source.templateDayId ?? 'libre',
+      enduranceFormat: params.source.enduranceFormat ?? null,
+      enduranceConfig: params.source.enduranceConfig ?? null,
+      progressionConfig: params.source.progressionConfig ?? null,
+      warnings: mergeSessionWarnings([], safety.warnings),
+      blocks,
+      feedbackStatus: 'none',
+      feedback: null,
+      review: null,
+      athleteCompletionStatus: 'pending',
+      coachStatus: 'draft',
+      sourceWorkoutTemplateId: params.source.sourceWorkoutTemplateId ?? null,
+      safetyConflicts: safety.conflicts,
+      notes: params.source.notes ?? null,
+      coachObservations: null,
+      createdByUserId: params.actor.id,
+      createdByName: displayName,
+      lastSavedByUserId: params.actor.id,
+      lastSavedByName: displayName,
+      groupProgramId: null,
+      groupProgramSlotId: null,
+      isCustomized: false,
+      attendanceMarkedByUserId: null,
+      attendanceMarkedByName: null,
+      attendanceMarkedAt: null,
+      attendanceSource: null,
+    });
+    return this.sessionRepo.save(entity);
+  }
+
+  private buildCopyResult(
+    saved: STPSessionInstance[],
+    replacedSessionIds: string[],
+  ) {
+    const sessions = saved.map((entity) =>
+      this.serializeSession(entity, { includePrivate: true }),
+    );
+    return {
+      sessions,
+      replacedSessionIds,
+      safetyConflictCount: countSessionsWithSafetyConflicts(sessions),
+    };
   }
 
   /** Restaura una sesión eliminada (soft delete). */
@@ -2341,26 +2642,7 @@ export class TrainingPlannerService {
   }
 
   private cloneBlocksWithNewIds(blocks: unknown[]): unknown[] {
-    if (!Array.isArray(blocks)) return [];
-    return blocks.map((block) => {
-      if (!block || typeof block !== 'object') return block;
-      const b = block as Record<string, unknown>;
-      const exercises = Array.isArray(b.exercises) ? b.exercises : [];
-      return {
-        ...b,
-        id: `block-${randomUUID()}`,
-        exercises: exercises.map((ex) => {
-          if (!ex || typeof ex !== 'object') return ex;
-          const e = ex as Record<string, unknown>;
-          return {
-            ...e,
-            id: `session-exercise-${randomUUID()}`,
-            actualFeedback: null,
-            warnings: Array.isArray(e.warnings) ? e.warnings : [],
-          };
-        }),
-      };
-    });
+    return cloneBlocksForCopy(blocks);
   }
 
   async instantiateWorkoutTemplate(
