@@ -132,8 +132,8 @@ function setup() {
     weeks: [
       {
         id: TARGET_WEEK,
-        startDate: '2026-04-06',
-        endDate: '2026-04-12',
+        startDate: '2099-01-05',
+        endDate: '2099-01-11',
         phase: 'str1',
         weekType: 'carga',
         weekIndex: 3,
@@ -176,7 +176,7 @@ describe('TrainingPlannerService.copyWeek / copySession', () => {
     const copied = result.sessions[0];
     expect(copied.athleteId).toBe(TARGET_ATHLETE);
     expect(copied.macroWeekId).toBe(TARGET_WEEK);
-    expect(copied.scheduledDate).toBe('2026-04-08');
+    expect(copied.scheduledDate).toBe('2099-01-07');
     expect(copied.phase).toBe('str1');
     expect(copied.coachStatus).toBe('draft');
     expect(copied.feedback).toBeNull();
@@ -305,14 +305,45 @@ describe('TrainingPlannerService.copyWeek / copySession', () => {
         targetAthleteId: TARGET_ATHLETE,
         targetMacroPlanId: TARGET_PLAN,
         targetMacroWeekId: TARGET_WEEK,
-        scheduledDate: '2026-04-07',
+        scheduledDate: '2099-01-06',
       },
       admin(),
     );
 
     expect(result.sessions).toHaveLength(1);
-    expect(result.sessions[0].scheduledDate).toBe('2026-04-07');
+    expect(result.sessions[0].scheduledDate).toBe('2099-01-06');
     expect(result.sessions[0].sessionOrdinal).toBe(1);
     expect(result.sessions[0].id).not.toBe('session-source');
+  });
+
+  it('no copia a una semana que ya terminó', async () => {
+    const { service, macroPlanRepo } = setup();
+    macroPlanRepo.findOne.mockResolvedValue({
+      id: TARGET_PLAN,
+      athleteId: TARGET_ATHLETE,
+      weeks: [
+        {
+          id: TARGET_WEEK,
+          startDate: '2026-03-30',
+          endDate: '2026-04-05',
+          phase: 'str1',
+          weekType: 'carga',
+          weekIndex: 2,
+        },
+      ],
+    });
+
+    await expect(
+      service.copyWeek(
+        {
+          sourceAthleteId: SOURCE_ATHLETE,
+          sourceMacroWeekId: SOURCE_WEEK,
+          targetAthleteId: TARGET_ATHLETE,
+          targetMacroPlanId: TARGET_PLAN,
+          targetMacroWeekId: TARGET_WEEK,
+        },
+        admin(),
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 });
