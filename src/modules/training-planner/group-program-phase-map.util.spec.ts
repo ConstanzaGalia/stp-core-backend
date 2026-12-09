@@ -1,0 +1,77 @@
+import {
+  buildUnassignedAthletes,
+  decidePlacement,
+} from './group-program-phase-map.util';
+
+describe('buildUnassignedAthletes', () => {
+  it('devuelve el plantel sin inscripción activa, ordenado por apellido', () => {
+    const roster = [
+      { athleteId: 'a1', name: 'Ana', lastName: 'Zeta' },
+      { athleteId: 'a2', name: 'Bruno', lastName: 'Alvarez' },
+      { athleteId: 'a3', name: 'Carla', lastName: 'Mendez' },
+    ];
+    const enrolled = new Set(['a1']);
+    expect(buildUnassignedAthletes(roster, enrolled)).toEqual([
+      { athleteId: 'a2', name: 'Bruno', lastName: 'Alvarez' },
+      { athleteId: 'a3', name: 'Carla', lastName: 'Mendez' },
+    ]);
+  });
+
+  it('si nadie está inscripto, devuelve todo el plantel', () => {
+    const roster = [
+      { athleteId: 'a1', name: 'Ana', lastName: 'Lopez' },
+      { athleteId: 'a2', name: 'Bruno', lastName: 'Diaz' },
+    ];
+    expect(buildUnassignedAthletes(roster, new Set()).map((r) => r.athleteId)).toEqual([
+      'a2',
+      'a1',
+    ]);
+  });
+});
+
+describe('decidePlacement', () => {
+  it('omite si ya está en el programa destino', () => {
+    expect(
+      decidePlacement({
+        targetProgramId: 'p1',
+        activeEnrollmentProgramId: 'p1',
+      }),
+    ).toEqual({ kind: 'skip', reason: 'already_on_target' });
+  });
+
+  it('inscribe si no tiene programa activo ni origen', () => {
+    expect(
+      decidePlacement({
+        targetProgramId: 'p1',
+      }),
+    ).toEqual({ kind: 'enroll' });
+  });
+
+  it('transfiere usando fromProgramId cuando viene informado', () => {
+    expect(
+      decidePlacement({
+        targetProgramId: 'p2',
+        fromProgramId: 'p1',
+        activeEnrollmentProgramId: 'p1',
+      }),
+    ).toEqual({ kind: 'transfer', fromProgramId: 'p1' });
+  });
+
+  it('transfiere desde la inscripción activa si no mandan fromProgramId', () => {
+    expect(
+      decidePlacement({
+        targetProgramId: 'p2',
+        activeEnrollmentProgramId: 'p1',
+      }),
+    ).toEqual({ kind: 'transfer', fromProgramId: 'p1' });
+  });
+
+  it('omite si fromProgramId apunta al destino', () => {
+    expect(
+      decidePlacement({
+        targetProgramId: 'p1',
+        fromProgramId: 'p1',
+      }),
+    ).toEqual({ kind: 'skip', reason: 'already_on_target' });
+  });
+});
