@@ -21,6 +21,7 @@ import { GroupProgramService } from './group-program.service';
 import {
   CreateGroupProgramDto,
   EnrollGroupProgramDto,
+  PlaceGroupProgramAthletesDto,
   ReplaceGroupProgramSlotsDto,
   TransferGroupProgramDto,
   UpdateGroupProgramDto,
@@ -639,6 +640,18 @@ export class TrainingPlannerController {
       body,
       user,
     );
+  }
+
+  @Post('company/:companyId/group-programs/:programId/placements')
+  async placeGroupProgramAthletes(
+    @Param('companyId') companyId: string,
+    @Param('programId') programId: string,
+    @Body() body: PlaceGroupProgramAthletesDto,
+    @GetUser() user: User,
+  ) {
+    this.assertCanModify(user);
+    await this.service.assertStaffBelongsToCompany(user, companyId);
+    return this.groupPrograms.placeAthletes(companyId, programId, body, user);
   }
 
   @Post('company/:companyId/group-programs/:programId/weeks/:weekIndex/publish')

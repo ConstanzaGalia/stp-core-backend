@@ -13,6 +13,10 @@ import { STPGroupProgramSlot } from 'src/entities/stp-group-program-slot.entity'
 import { STPGroupProgramEnrollment } from 'src/entities/stp-group-program-enrollment.entity';
 import { STPSessionInstance } from 'src/entities/stp-session-instance.entity';
 import { STPWorkoutTemplate } from 'src/entities/stp-workout-template.entity';
+import {
+  AthleteInvitation,
+  InvitationStatus,
+} from 'src/entities/athlete-invitation.entity';
 import { User } from 'src/entities/user.entity';
 import { calendarDateInArgentina } from 'src/common/utils/date-only.util';
 import { TrainingPlannerService } from './training-planner.service';
@@ -26,8 +30,13 @@ import {
   weekStartDateForProgram,
 } from './group-program-date.util';
 import {
+  buildUnassignedAthletes,
+  decidePlacement,
+} from './group-program-phase-map.util';
+import {
   CreateGroupProgramDto,
   EnrollGroupProgramDto,
+  PlaceGroupProgramAthletesDto,
   ReplaceGroupProgramSlotsDto,
   TransferGroupProgramDto,
   UpdateGroupProgramDto,
@@ -161,6 +170,8 @@ export class GroupProgramService {
     private readonly sessionRepo: Repository<STPSessionInstance>,
     @InjectRepository(STPWorkoutTemplate)
     private readonly templateRepo: Repository<STPWorkoutTemplate>,
+    @InjectRepository(AthleteInvitation)
+    private readonly invitationRepo: Repository<AthleteInvitation>,
     @Inject(forwardRef(() => TrainingPlannerService))
     private readonly planner: TrainingPlannerService,
   ) {}
@@ -1170,14 +1181,21 @@ export class GroupProgramService {
 
   /**
    * Mapa del centro: atletas activos por fase del programa grupal,
-   * microciclo actual y si ya cumplieron la fase.
+   * microciclo actual, fase cumplida y plantel sin plan grupal.
    */
   async getPhaseMap(companyId: string) {
     const programs = await this.programRepo.find({
       where: { companyId },
       order: { phase: 'ASC', name: 'ASC' },
     });
-    if (programs.length === 0) return { phases: [], athletes: [] };
+    const roster = await this.listCompanyRosterAthletes(companyId);
+    if (programs.length === 0) {
+      return {
+        phases: [],
+        athletes: [],
+        unassigned: buildUnassignedAthletes(roster, new Set()),
+      };
+    }
 
     const programIds = programs.map((p) => p.id);
     const enrollments = await this.enrollRepo.find({
@@ -1244,10 +1262,113 @@ export class GroupProgramService {
       if (athlete.phaseCompleted) bucket.completedCount += 1;
     }
 
+    const enrolledIds = new Set(athletes.map((a) => a.athleteId));
     return {
       phases: [...phaseBuckets.values()],
       athletes,
+      unassigned: buildUnassignedAthletes(roster, enrolledIds),
     };
+  }
+
+  /**
+   * Coloca alumnos en un programa destino (inscripción o transferencia),
+   * de a uno, sin cortar el lote si falla un alumno.
+   */
+  async placeAthletes(
+    companyId: string,
+    programId: string,
+    dto: PlaceGroupProgramAthletesDto,
+    actor: User,
+  ) {
+    const target = await this.requireProgram(companyId, programId);
+    const trainingDays =
+      target.trainingDays?.length > 0
+        ? target.trainingDays
+        : defaultTrainingDaysForFrequency(target.sessionsPerWeek ?? 3);
+
+    let enrolled = 0;
+    let transferred = 0;
+    let skipped = 0;
+    const errors: Array<{ athleteId: string; error: string }> = [];
+
+    const seen = new Set<string>();
+    for (const item of dto.athletes ?? []) {
+      const athleteId = item.athleteId;
+      if (!athleteId || seen.has(athleteId)) continue;
+      seen.add(athleteId);
+
+      try {
+        const active = await this.enrollRepo.findOne({
+          where: { athleteId, status: 'active' },
+        });
+        const decision = decidePlacement({
+          targetProgramId: programId,
+          fromProgramId: item.fromProgramId,
+          activeEnrollmentProgramId: active?.programId ?? null,
+        });
+
+        if (decision.kind === 'skip') {
+          skipped += 1;
+          continue;
+        }
+
+        if (decision.kind === 'enroll') {
+          await this.enrollAthletes(
+            companyId,
+            programId,
+            { athleteIds: [athleteId], trainingDays },
+            actor,
+          );
+          enrolled += 1;
+          continue;
+        }
+
+        await this.transferAthlete(
+          companyId,
+          decision.fromProgramId,
+          athleteId,
+          { targetProgramId: programId },
+          actor,
+        );
+        transferred += 1;
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error ? err.message : 'No se pudo colocar al alumno';
+        errors.push({ athleteId, error: message });
+      }
+    }
+
+    return {
+      enrolled,
+      transferred,
+      skipped,
+      errors,
+      targetProgram: await this.getProgramDetail(companyId, programId),
+    };
+  }
+
+  private async listCompanyRosterAthletes(companyId: string) {
+    const invitations = await this.invitationRepo.find({
+      where: {
+        company: { id: companyId },
+        status: InvitationStatus.APPROVED,
+      },
+      relations: ['user'],
+    });
+
+    const byId = new Map<
+      string,
+      { athleteId: string; name: string; lastName: string }
+    >();
+    for (const inv of invitations) {
+      if (!inv.user || inv.user.evaluationPortalOnly) continue;
+      byId.set(inv.user.id, {
+        athleteId: inv.user.id,
+        name: inv.user.name ?? '',
+        lastName: inv.user.lastName ?? '',
+      });
+    }
+    return [...byId.values()];
   }
 
   private async materializeSessionsForAthlete(

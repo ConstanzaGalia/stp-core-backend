@@ -182,3 +182,21 @@ export class TransferGroupProgramDto {
   @IsInt({ each: true })
   trainingDays?: number[];
 }
+
+export class PlaceGroupProgramAthleteDto {
+  @IsUUID()
+  athleteId: string;
+
+  /** Programa de origen si el alumno ya está en otra fase/programa. */
+  @IsOptional()
+  @IsUUID()
+  fromProgramId?: string;
+}
+
+export class PlaceGroupProgramAthletesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => PlaceGroupProgramAthleteDto)
+  athletes: PlaceGroupProgramAthleteDto[];
+}
