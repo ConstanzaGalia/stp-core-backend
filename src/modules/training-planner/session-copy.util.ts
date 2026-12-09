@@ -86,6 +86,14 @@ export function mapCopiedSessionDate(params: {
   );
 }
 
+/** Se puede pegar en la semana actual (aún no terminó) y en las futuras. */
+export function isWeekOpenForPaste(
+  week: { endDate: string },
+  todayYmd: string,
+): boolean {
+  return week.endDate.slice(0, 10) >= todayYmd.slice(0, 10);
+}
+
 export function findMacroWeekById(
   weeks: unknown[],
   weekId: string,

@@ -5,6 +5,7 @@ import {
   countSessionsWithSafetyConflicts,
   daysBetweenYmd,
   findMacroWeekById,
+  isWeekOpenForPaste,
   mapCopiedSessionDate,
   nextSessionOrdinal,
 } from './session-copy.util';
@@ -124,6 +125,23 @@ describe('findMacroWeekById', () => {
     expect(
       findMacroWeekById([{ id: 'x', startDate: '2026-01-01' }], 'x'),
     ).toBeNull();
+  });
+});
+
+describe('isWeekOpenForPaste', () => {
+  it('permite la semana actual y las futuras', () => {
+    expect(
+      isWeekOpenForPaste({ endDate: '2026-12-13' }, '2026-12-09'),
+    ).toBe(true);
+    expect(
+      isWeekOpenForPaste({ endDate: '2026-12-20' }, '2026-12-09'),
+    ).toBe(true);
+  });
+
+  it('bloquea una semana que ya terminó', () => {
+    expect(
+      isWeekOpenForPaste({ endDate: '2026-12-06' }, '2026-12-09'),
+    ).toBe(false);
   });
 });
 

@@ -67,6 +67,7 @@ import {
   cloneBlocksForCopy,
   countSessionsWithSafetyConflicts,
   findMacroWeekById,
+  isWeekOpenForPaste,
   mapCopiedSessionDate,
   nextSessionOrdinal,
 } from './session-copy.util';
@@ -1306,6 +1307,11 @@ export class TrainingPlannerService {
     if (!week) {
       throw new BadRequestException(
         'La semana destino no pertenece al plan macro.',
+      );
+    }
+    if (!isWeekOpenForPaste(week, calendarDateInArgentina())) {
+      throw new BadRequestException(
+        'No se puede pegar en una semana pasada. Elegí la semana actual o una futura.',
       );
     }
     return week;
