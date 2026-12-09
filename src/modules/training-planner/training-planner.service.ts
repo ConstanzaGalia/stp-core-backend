@@ -1392,12 +1392,15 @@ export class TrainingPlannerService {
     return [...ids];
   }
 
-  /** IDs para summary/rotación: excluye EC (movilidad no cuenta como repetición de fuerza). */
+  /**
+   * IDs para summary / alertas de repetición semanal.
+   * Incluye EC y pliométricos para que el planner avise también en entradas en calor.
+   * El tonelaje y el historial de cargas siguen omitiendo EC por su cuenta.
+   */
   private collectWorkExerciseIdsFromBlocks(blocks: unknown[]): string[] {
     const ids = new Set<string>();
     for (const block of blocks) {
       if (!block || typeof block !== 'object') continue;
-      if ((block as { isEC?: boolean }).isEC) continue;
       const exercises = (block as { exercises?: unknown[] }).exercises;
       if (!Array.isArray(exercises)) continue;
       for (const exercise of exercises) {
