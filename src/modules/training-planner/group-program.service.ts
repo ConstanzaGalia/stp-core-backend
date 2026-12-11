@@ -31,6 +31,7 @@ import {
 } from './group-program-date.util';
 import {
   buildUnassignedAthletes,
+  computeEnrollmentProgress,
   decidePlacement,
 } from './group-program-phase-map.util';
 import {
@@ -741,6 +742,8 @@ export class GroupProgramService {
       draftSessions: number;
       currentWeekIndex: number;
       phaseCompleted: boolean;
+      awaitingPublish: boolean;
+      publishedWeeksCount: number;
     }> = [];
 
     for (const enrollment of enrollments) {
@@ -750,9 +753,15 @@ export class GroupProgramService {
         where: { groupProgramId: program.id, athleteId },
         select: ['id', 'coachStatus'],
       });
+      const publishedWeeks = await this.loadPublishedWeekIndexes(program.id);
       const anchor = this.enrollmentAnchorDate(enrollment, program);
       const weeksCount = Math.max(1, program.weeksCount || 1);
       const elapsedWeeks = Math.floor(daysBetweenYmd(anchor, today) / 7) + 1;
+      const progress = computeEnrollmentProgress({
+        elapsedWeeks,
+        weeksCount,
+        publishedWeeksCount: publishedWeeks.size,
+      });
       out.push({
         enrollmentId: enrollment.id,
         programId: program.id,
@@ -764,8 +773,10 @@ export class GroupProgramService {
         weeksCount,
         sessionsPerWeek: program.sessionsPerWeek ?? 3,
         trainingDays: enrollment.trainingDays ?? [],
-        currentWeekIndex: Math.min(Math.max(1, elapsedWeeks), weeksCount),
-        phaseCompleted: elapsedWeeks > weeksCount,
+        currentWeekIndex: progress.currentWeekIndex,
+        phaseCompleted: progress.phaseCompleted,
+        awaitingPublish: progress.awaitingPublish,
+        publishedWeeksCount: publishedWeeks.size,
         publishedSessions: sessions.filter(
           (s) => (s.coachStatus ?? 'draft') === 'published',
         ).length,
@@ -1066,8 +1077,8 @@ export class GroupProgramService {
   }
 
   /**
-   * Escribe la fase del programa en las semanas vacías del macro personal del atleta.
-   * No pisa una fase que el entrenador ya haya elegido a mano.
+   * Escribe la fase del programa en las semanas del macro personal que cubre
+   * esta inscripción (incluye semanas que estaban sin fase).
    */
   private async syncAthleteMacroFromGroupProgram(
     program: STPGroupProgram,
@@ -1121,7 +1132,9 @@ export class GroupProgramService {
         continue;
       }
 
-      if (!existing.phase && program.phase) {
+      // Semanas de esta inscripción: la fase del programa prevalece para que el
+      // calendario del alumno no quede en “Sin fase” dentro del mesociclo grupal.
+      if (program.phase && existing.phase !== program.phase) {
         existing.phase = program.phase;
         changed = true;
       }
@@ -1203,17 +1216,23 @@ export class GroupProgramService {
     });
     const today = calendarDateInArgentina();
     const programMap = new Map(programs.map((p) => [p.id, p]));
+    const publishedByProgram = new Map<string, number>();
+    for (const programId of programIds) {
+      const weeks = await this.loadPublishedWeekIndexes(programId);
+      publishedByProgram.set(programId, weeks.size);
+    }
 
     const athletes = enrollments.map((enrollment) => {
       const program = programMap.get(enrollment.programId)!;
       const anchor = this.enrollmentAnchorDate(enrollment, program);
       const elapsedWeeks = Math.floor(daysBetweenYmd(anchor, today) / 7) + 1;
       const weeksCount = Math.max(1, program.weeksCount || 1);
-      const currentWeekIndex = Math.min(
-        Math.max(1, elapsedWeeks),
+      const publishedWeeksCount = publishedByProgram.get(program.id) ?? 0;
+      const progress = computeEnrollmentProgress({
+        elapsedWeeks,
         weeksCount,
-      );
-      const phaseCompleted = elapsedWeeks > weeksCount;
+        publishedWeeksCount,
+      });
       return {
         athleteId: enrollment.athleteId,
         enrollmentId: enrollment.id,
@@ -1222,9 +1241,12 @@ export class GroupProgramService {
         phase: program.phase,
         scheduleAnchorDate: anchor,
         weeksCount,
-        currentWeekIndex,
-        phaseCompleted,
+        currentWeekIndex: progress.currentWeekIndex,
+        phaseCompleted: progress.phaseCompleted,
+        awaitingPublish: progress.awaitingPublish,
+        publishedWeeksCount,
         sessionsPerWeek: program.sessionsPerWeek ?? 3,
+        trainingDays: enrollment.trainingDays ?? [],
       };
     });
 
@@ -1235,6 +1257,7 @@ export class GroupProgramService {
         programs: Array<{ id: string; name: string; weeksCount: number }>;
         athleteCount: number;
         completedCount: number;
+        awaitingPublishCount: number;
       }
     >();
 
@@ -1245,6 +1268,7 @@ export class GroupProgramService {
         programs: [],
         athleteCount: 0,
         completedCount: 0,
+        awaitingPublishCount: 0,
       };
       bucket.programs.push({
         id: program.id,
@@ -1260,6 +1284,7 @@ export class GroupProgramService {
       if (!bucket) continue;
       bucket.athleteCount += 1;
       if (athlete.phaseCompleted) bucket.completedCount += 1;
+      if (athlete.awaitingPublish) bucket.awaitingPublishCount += 1;
     }
 
     const enrolledIds = new Set(athletes.map((a) => a.athleteId));
