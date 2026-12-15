@@ -216,13 +216,15 @@ export class GroupProgramService {
       dto.trainingDays && dto.trainingDays.length > 0
         ? this.normalizeAthleteTrainingDays(dto.trainingDays, sessionsPerWeek)
         : defaultTrainingDaysForFrequency(sessionsPerWeek);
+    const today = calendarDateInArgentina();
     const entity = this.programRepo.create({
       companyId,
       name: dto.name.trim(),
       shortName: dto.shortName?.trim() || dto.name.trim().slice(0, 24),
       description: dto.description?.trim() || null,
       phase: dto.phase?.trim() || 'adaptacion',
-      startDate: dto.startDate.slice(0, 10),
+      // Metadata de creación; no condiciona el calendario de cada atleta.
+      startDate: (dto.startDate?.slice(0, 10) || today).slice(0, 10),
       weeksCount: dto.weeksCount,
       sessionsPerWeek,
       trainingDays,
@@ -421,17 +423,13 @@ export class GroupProgramService {
     );
     const uniqueIds = [...new Set(dto.athleteIds)];
     const today = calendarDateInArgentina();
-    const programStart = this.programStartDate(program);
     for (const athleteId of uniqueIds) {
       await this.planner.assertCanAccessTrainingAthlete(actor, athleteId, true);
       const trainingDays = perAthleteMap.get(athleteId) ?? batchDays;
       let row = await this.enrollRepo.findOne({
         where: { programId, athleteId },
       });
-      const scheduleAnchorDate = resolveEnrollmentScheduleAnchor(
-        programStart,
-        today,
-      );
+      const scheduleAnchorDate = resolveEnrollmentScheduleAnchor(today);
       if (!row) {
         row = this.enrollRepo.create({
           programId,
@@ -525,10 +523,7 @@ export class GroupProgramService {
       maxSessions,
     );
     const today = calendarDateInArgentina();
-    const scheduleAnchorDate = resolveEnrollmentScheduleAnchor(
-      this.programStartDate(targetProgram),
-      today,
-    );
+    const scheduleAnchorDate = resolveEnrollmentScheduleAnchor(today);
 
     let target = await this.enrollRepo.findOne({
       where: { programId: targetProgram.id, athleteId },

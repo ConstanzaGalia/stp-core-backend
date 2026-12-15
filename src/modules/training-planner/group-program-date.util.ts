@@ -41,16 +41,11 @@ export function mondayOfWeekContaining(ymd: string): string {
 }
 
 /**
- * Ancla de inscripción: la mayor entre el inicio del programa y el lunes
- * de la semana en que se inscribe el alumno.
+ * Ancla de inscripción: lunes de la semana en que el atleta entra al programa.
+ * El startDate del programa es solo metadata; no condiciona el calendario.
  */
-export function resolveEnrollmentScheduleAnchor(
-  programStartDate: string,
-  enrollmentYmd: string,
-): string {
-  const programStart = programStartDate.slice(0, 10);
-  const monday = mondayOfWeekContaining(enrollmentYmd.slice(0, 10));
-  return monday > programStart ? monday : programStart;
+export function resolveEnrollmentScheduleAnchor(enrollmentYmd: string): string {
+  return mondayOfWeekContaining(enrollmentYmd.slice(0, 10));
 }
 
 export function scheduledDateForSlot(
