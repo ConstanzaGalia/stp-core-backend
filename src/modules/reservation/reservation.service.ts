@@ -248,7 +248,14 @@ export class ReservationsService {
     return invitation?.divisionId ?? null;
   }
 
-  private async assertUserCanBookResourceSlot(userId: string, timeSlot: TimeSlot): Promise<void> {
+  private static readonly SAME_DAY_RESERVATION_MESSAGE =
+    'Ya tenés una reserva ese día. Para cambiar de horario, modificá esa reserva.';
+
+  private async assertUserCanBookResourceSlot(
+    userId: string,
+    timeSlot: TimeSlot,
+    excludeReservationId?: string,
+  ): Promise<void> {
     const companyId = timeSlot.company?.id;
     if (!companyId) return;
 
@@ -264,23 +271,27 @@ export class ReservationsService {
       }
     }
 
-    const sameTimeSlotsQb = this.timeSlotRepository
+    const sameDaySlotsQb = this.timeSlotRepository
       .createQueryBuilder('slot')
       .select('slot.id')
       .innerJoin('slot.company', 'company')
       .where('company.id = :companyId', { companyId })
-      .andWhere('DATE(slot.date) = DATE(:slotDate)', { slotDate: timeSlot.date })
-      .andWhere('slot.startTime = :startTime', { startTime: timeSlot.startTime });
+      .andWhere('DATE(slot.date) = DATE(:slotDate)', { slotDate: timeSlot.date });
 
-    const sameTimeReservation = await this.reservationRepository
+    const sameDayQb = this.reservationRepository
       .createQueryBuilder('reservation')
       .where('reservation.userId = :userId', { userId })
-      .andWhere(`reservation.timeSlotId IN (${sameTimeSlotsQb.getQuery()})`)
-      .setParameters({ userId, ...sameTimeSlotsQb.getParameters() })
-      .getCount();
+      .andWhere(`reservation.timeSlotId IN (${sameDaySlotsQb.getQuery()})`)
+      .setParameters({ userId, ...sameDaySlotsQb.getParameters() });
 
-    if (sameTimeReservation > 0) {
-      throw new BadRequestException('Ya tienes una reserva en este horario');
+    if (excludeReservationId) {
+      sameDayQb.andWhere('reservation.id != :excludeReservationId', { excludeReservationId });
+    }
+
+    const sameDayReservation = await sameDayQb.getCount();
+
+    if (sameDayReservation > 0) {
+      throw new BadRequestException(ReservationService.SAME_DAY_RESERVATION_MESSAGE);
     }
   }
 
@@ -452,7 +463,7 @@ export class ReservationsService {
 
     const athleteId = reservation.user.id;
     try {
-      await this.assertUserCanBookResourceSlot(athleteId, newTimeSlot);
+      await this.assertUserCanBookResourceSlot(athleteId, newTimeSlot, reservation.id);
     } catch (error) {
       if (error instanceof BadRequestException) {
         const response = error.getResponse();
@@ -462,10 +473,6 @@ export class ReservationsService {
         return { canModify: false, reason: Array.isArray(reason) ? reason[0] : reason };
       }
       throw error;
-    }
-
-    if (await this.hasOtherReservationAtSameTime(athleteId, newTimeSlot, reservation.id)) {
-      return { canModify: false, reason: 'El atleta ya tiene una reserva en ese horario' };
     }
 
     const destinationDate = newTimeSlot.date;
@@ -875,6 +882,7 @@ export class ReservationsService {
       // Validar que el nuevo time slot esté en la misma semana
       const newTimeSlot = await this.timeSlotRepository.findOne({
         where: { id: newTimeSlotId },
+        relations: ['company', 'resource'],
       });
 
       if (!newTimeSlot) {
@@ -882,6 +890,19 @@ export class ReservationsService {
           canModify: false,
           reason: 'El nuevo horario no existe',
         };
+      }
+
+      try {
+        await this.assertUserCanBookResourceSlot(userId, newTimeSlot, reservationId);
+      } catch (error) {
+        if (error instanceof BadRequestException) {
+          const response = error.getResponse();
+          const reason = typeof response === 'string'
+            ? response
+            : (response as { message?: string })?.message || ReservationService.SAME_DAY_RESERVATION_MESSAGE;
+          return { canModify: false, reason: Array.isArray(reason) ? reason[0] : reason };
+        }
+        throw error;
       }
 
       const newTimeSlotDate = new Date(newTimeSlot.date);
@@ -2863,19 +2884,25 @@ export class ReservationsService {
       timeSlotsByDate.set(dateKey, list);
     });
 
-    // 3. Pre-cargar reservas existentes del usuario para el rango de fechas
+    // 3. Pre-cargar reservas existentes del usuario para el rango de fechas (cualquier horario del día)
     const existingReservationsSet = new Set<string>();
-    const existingReservations = await this.reservationRepository.find({
-      where: {
-        user: { id: athleteSchedule.user.id },
-        timeSlot: { id: In(timeSlotsBatch.map(ts => ts.id)) }
-      },
-      relations: ['timeSlot']
-    });
+    const existingReservationDates = new Set<string>();
+    const existingReservations = await this.reservationRepository
+      .createQueryBuilder('reservation')
+      .innerJoinAndSelect('reservation.timeSlot', 'slot')
+      .innerJoin('slot.company', 'company')
+      .where('reservation.userId = :userId', { userId: athleteSchedule.user.id })
+      .andWhere('company.id = :companyId', { companyId: athleteSchedule.company.id })
+      .andWhere('slot.date BETWEEN :periodStart AND :periodEnd', {
+        periodStart,
+        periodEnd,
+      })
+      .getMany();
     existingReservations.forEach(res => {
       if (res.timeSlot) {
         const dateKey = this.dateKeyFromValue(res.timeSlot.date);
         if (!dateKey) return;
+        existingReservationDates.add(dateKey);
         const start = this.normalizeTimeString(res.timeSlot.startTime);
         existingReservationsSet.add(
           `${dateKey}|${start}|${res.timeSlot.resourceId ?? ''}`,
@@ -3003,14 +3030,15 @@ export class ReservationsService {
           continue;
         }
 
-        // OPTIMIZACIÓN: Verificar duplicados usando el set pre-cargado
+        // OPTIMIZACIÓN: Verificar duplicados usando el set pre-cargado (mismo día o mismo horario)
         const reservationKey = `${dateKey}|${recurringStartTime}|${timeSlot.resourceId ?? ''}`;
         const reservationKeyAnyResource = `${dateKey}|${recurringStartTime}|`;
         if (
-          existingReservationsSet.has(reservationKey) ||
-          (!recurringResourceId && existingReservationsSet.has(reservationKeyAnyResource))
+          existingReservationDates.has(dateKey)
+          || existingReservationsSet.has(reservationKey)
+          || (!recurringResourceId && existingReservationsSet.has(reservationKeyAnyResource))
         ) {
-          this.logger.verbose(`generateRecurringReservations -> reservation already exists timeSlot=${timeSlot.id}`);
+          this.logger.verbose(`generateRecurringReservations -> reservation already exists on date=${dateKey}`);
           duplicateDates.push(dateKey);
           currentDate.setDate(currentDate.getDate() + 1);
           continue;
@@ -3062,6 +3090,7 @@ export class ReservationsService {
 
         const savedReservation = await this.reservationRepository.save(reservation);
         this.logger.log(`generateRecurringReservations -> created reservation id=${savedReservation.id} date=${slotDate.toISOString()}`);
+        existingReservationDates.add(dateKey);
         existingReservationsSet.add(reservationKey);
         existingReservationsSet.add(reservationKeyAnyResource);
 
