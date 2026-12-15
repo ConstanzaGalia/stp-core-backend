@@ -28,8 +28,10 @@ export class CreateGroupProgramDto {
   @IsString()
   phase?: string;
 
+  /** Metadata / compatibilidad; el calendario del atleta usa scheduleAnchorDate de la inscripción. */
+  @IsOptional()
   @IsString()
-  startDate: string;
+  startDate?: string;
 
   @IsInt()
   @Min(1)
