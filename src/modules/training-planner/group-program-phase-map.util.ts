@@ -4,6 +4,30 @@ export type PhaseMapRosterAthlete = {
   lastName: string;
 };
 
+/**
+ * “Fase cumplida” solo cuando ya corrió el tiempo del mesociclo y todos los
+ * microciclos tienen al menos una sesión publicada. Si faltan semanas por
+ * publicar, el estado es awaitingPublish.
+ */
+export function computeEnrollmentProgress(input: {
+  elapsedWeeks: number;
+  weeksCount: number;
+  publishedWeeksCount: number;
+}): {
+  currentWeekIndex: number;
+  phaseCompleted: boolean;
+  awaitingPublish: boolean;
+} {
+  const total = Math.max(1, input.weeksCount || 1);
+  const awaitingPublish = input.publishedWeeksCount < total;
+  const timeDone = input.elapsedWeeks > total;
+  return {
+    currentWeekIndex: Math.min(Math.max(1, input.elapsedWeeks), total),
+    awaitingPublish,
+    phaseCompleted: timeDone && !awaitingPublish,
+  };
+}
+
 export type PlacementAthleteInput = {
   athleteId: string;
   fromProgramId?: string | null;

@@ -1,7 +1,38 @@
 import {
   buildUnassignedAthletes,
+  computeEnrollmentProgress,
   decidePlacement,
 } from './group-program-phase-map.util';
+
+describe('computeEnrollmentProgress', () => {
+  it('marca awaitingPublish si faltan microciclos publicados', () => {
+    expect(
+      computeEnrollmentProgress({
+        elapsedWeeks: 5,
+        weeksCount: 3,
+        publishedWeeksCount: 1,
+      }),
+    ).toEqual({
+      currentWeekIndex: 3,
+      awaitingPublish: true,
+      phaseCompleted: false,
+    });
+  });
+
+  it('marca phaseCompleted solo cuando el tiempo corrió y está todo publicado', () => {
+    expect(
+      computeEnrollmentProgress({
+        elapsedWeeks: 5,
+        weeksCount: 3,
+        publishedWeeksCount: 3,
+      }),
+    ).toEqual({
+      currentWeekIndex: 3,
+      awaitingPublish: false,
+      phaseCompleted: true,
+    });
+  });
+});
 
 describe('buildUnassignedAthletes', () => {
   it('devuelve el plantel sin inscripción activa, ordenado por apellido', () => {
