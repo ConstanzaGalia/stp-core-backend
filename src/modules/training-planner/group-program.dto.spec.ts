@@ -53,6 +53,20 @@ describe('group-program DTOs', () => {
     expect(errors).toEqual([]);
   });
 
+  it('acepta startDate en enroll con forbidNonWhitelisted', async () => {
+    const dto = plainToInstance(EnrollGroupProgramDto, {
+      athleteIds: ['11111111-1111-4111-8111-111111111111'],
+      trainingDays: [0, 2, 4],
+      startDate: '2026-12-16',
+    });
+    const errors = await validate(dto, {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+    expect(errors).toEqual([]);
+    expect(dto.startDate).toBe('2026-12-16');
+  });
+
   it('rechaza athleteIds que no son UUID', async () => {
     const dto = plainToInstance(EnrollGroupProgramDto, {
       athleteIds: ['not-a-uuid'],
