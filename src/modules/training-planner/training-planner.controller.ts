@@ -571,7 +571,7 @@ export class TrainingPlannerController {
     @GetUser() user: User,
   ) {
     await this.service.assertStaffBelongsToCompany(user, companyId);
-    return this.groupPrograms.getProgramDetail(companyId, programId);
+    return this.groupPrograms.getProgramDetail(companyId, programId, user);
   }
 
   @Post('company/:companyId/group-programs')

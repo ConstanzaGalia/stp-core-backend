@@ -5,16 +5,32 @@ import {
 } from './group-program-phase-map.util';
 
 describe('computeEnrollmentProgress', () => {
-  it('marca awaitingPublish si faltan microciclos publicados', () => {
+  it('marca awaitingPublish si faltan microciclos con workout publicados', () => {
     expect(
       computeEnrollmentProgress({
         elapsedWeeks: 5,
         weeksCount: 3,
         publishedWeeksCount: 1,
+        plannedWeeksCount: 3,
       }),
     ).toEqual({
       currentWeekIndex: 3,
       awaitingPublish: true,
+      phaseCompleted: false,
+    });
+  });
+
+  it('no marca awaitingPublish por semanas de la grilla todavía vacías', () => {
+    expect(
+      computeEnrollmentProgress({
+        elapsedWeeks: 2,
+        weeksCount: 4,
+        publishedWeeksCount: 2,
+        plannedWeeksCount: 2,
+      }),
+    ).toEqual({
+      currentWeekIndex: 2,
+      awaitingPublish: false,
       phaseCompleted: false,
     });
   });
