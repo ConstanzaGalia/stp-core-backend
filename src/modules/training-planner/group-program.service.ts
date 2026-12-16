@@ -138,8 +138,15 @@ export class GroupProgramService {
     return rows.map((p) => this.serializeProgram(p, countMap.get(p.id) ?? 0));
   }
 
-  async getProgramDetail(companyId: string, programId: string) {
+  async getProgramDetail(
+    companyId: string,
+    programId: string,
+    actor?: User,
+  ) {
     const program = await this.requireProgram(companyId, programId);
+    if (actor) {
+      await this.ensurePublishedCopies(program, actor);
+    }
     const [slots, enrollments] = await Promise.all([
       this.slotRepo.find({
         where: { programId },
@@ -754,6 +761,7 @@ export class GroupProgramService {
         select: ['id', 'coachStatus'],
       });
       const publishedWeeks = await this.loadPublishedWeekIndexes(program.id);
+      const plannedWeeksCount = await this.countPlannedWeeks(program.id);
       const anchor = this.enrollmentAnchorDate(enrollment, program);
       const weeksCount = Math.max(1, program.weeksCount || 1);
       const elapsedWeeks = Math.floor(daysBetweenYmd(anchor, today) / 7) + 1;
@@ -761,6 +769,7 @@ export class GroupProgramService {
         elapsedWeeks,
         weeksCount,
         publishedWeeksCount: publishedWeeks.size,
+        plannedWeeksCount,
       });
       out.push({
         enrollmentId: enrollment.id,
@@ -1063,6 +1072,14 @@ export class GroupProgramService {
     return weeks;
   }
 
+  private async countPlannedWeeks(programId: string): Promise<number> {
+    const slots = await this.slotRepo.find({
+      where: { programId },
+      select: ['weekIndex'],
+    });
+    return new Set(slots.map((s) => s.weekIndex)).size;
+  }
+
   private async syncAllSessionsForProgram(programId: string, actor: User) {
     const enrollments = await this.enrollRepo.find({
       where: { programId, status: 'active' },
@@ -1075,6 +1092,49 @@ export class GroupProgramService {
       await this.syncLinkedSessionsForAthlete(program, e.athleteId, actor);
       await this.syncAthleteMacroFromGroupProgram(program, e.athleteId, e);
     }
+    await this.promoteSafeDraftGroupSessions(programId);
+  }
+
+  /**
+   * Completa el calendario de los inscriptos: crea copias que falten (publicadas)
+   * y pasa a published los borradores viejos sin conflicto de lesión.
+   */
+  private async ensurePublishedCopies(program: STPGroupProgram, actor: User) {
+    const enrollments = await this.enrollRepo.find({
+      where: { programId: program.id, status: 'active' },
+    });
+    if (enrollments.length === 0) return;
+    const slotCount = await this.slotRepo.count({
+      where: { programId: program.id },
+    });
+    if (slotCount === 0) return;
+
+    for (const e of enrollments) {
+      await this.materializeSessionsForAthlete(program, e.athleteId, actor);
+    }
+    await this.promoteSafeDraftGroupSessions(program.id);
+  }
+
+  /** Borradores residuales (inscripciones previas al auto-publish) sin lesión. */
+  private async promoteSafeDraftGroupSessions(programId: string) {
+    const drafts = await this.sessionRepo.find({
+      where: { groupProgramId: programId, coachStatus: 'draft' },
+    });
+    const toSave = drafts.filter((session) => {
+      if (session.isCustomized) return false;
+      const conflicts = Array.isArray(session.safetyConflicts)
+        ? session.safetyConflicts
+        : [];
+      if (conflicts.length > 0) return false;
+      const blocks = Array.isArray(session.blocks) ? session.blocks : [];
+      return blocks.length > 0;
+    });
+    if (toSave.length === 0) return 0;
+    for (const session of toSave) {
+      session.coachStatus = 'published';
+    }
+    await this.sessionRepo.save(toSave);
+    return toSave.length;
   }
 
   /**
@@ -1237,6 +1297,19 @@ export class GroupProgramService {
     const today = calendarDateInArgentina();
     const programMap = new Map(programs.map((p) => [p.id, p]));
     const publishedByProgram = new Map<string, number>();
+    const plannedByProgram = new Map<string, Set<number>>();
+    const allSlots =
+      programIds.length > 0
+        ? await this.slotRepo.find({
+            where: { programId: In(programIds) },
+            select: ['programId', 'weekIndex'],
+          })
+        : [];
+    for (const slot of allSlots) {
+      const set = plannedByProgram.get(slot.programId) ?? new Set<number>();
+      set.add(slot.weekIndex);
+      plannedByProgram.set(slot.programId, set);
+    }
     for (const programId of programIds) {
       const weeks = await this.loadPublishedWeekIndexes(programId);
       publishedByProgram.set(programId, weeks.size);
@@ -1252,6 +1325,7 @@ export class GroupProgramService {
         elapsedWeeks,
         weeksCount,
         publishedWeeksCount,
+        plannedWeeksCount: plannedByProgram.get(program.id)?.size ?? 0,
       });
       return {
         athleteId: enrollment.athleteId,
@@ -1460,13 +1534,29 @@ export class GroupProgramService {
 
     const existingRows = await this.sessionRepo.find({
       where: { athleteId, groupProgramId: program.id },
-      select: ['id', 'groupProgramSlotId'],
+      select: [
+        'id',
+        'groupProgramSlotId',
+        'blocks',
+        'isCustomized',
+        'feedbackStatus',
+      ],
     });
-    const existingBySlot = new Set(
-      existingRows
-        .map((s) => s.groupProgramSlotId)
-        .filter((id): id is string => Boolean(id)),
-    );
+    const existingBySlot = new Set<string>();
+    for (const row of existingRows) {
+      if (!row.groupProgramSlotId) continue;
+      const blocks = Array.isArray(row.blocks) ? row.blocks : null;
+      const emptyPlaceholder =
+        blocks !== null &&
+        blocks.length === 0 &&
+        !row.isCustomized &&
+        (row.feedbackStatus ?? 'none') === 'none';
+      if (emptyPlaceholder) {
+        await this.sessionRepo.softDelete({ id: row.id });
+        continue;
+      }
+      existingBySlot.add(row.groupProgramSlotId);
+    }
 
     const pending: Array<{
       slot: STPGroupProgramSlot;

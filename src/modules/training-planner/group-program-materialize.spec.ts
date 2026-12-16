@@ -10,7 +10,13 @@ describe('GroupProgramService.materializeSessionsForAthlete', () => {
       weekType?: string;
     }>;
     templates?: Array<{ id: string; blocks: unknown[]; pattern?: string }>;
-    existing?: Array<{ id: string; groupProgramSlotId: string }>;
+    existing?: Array<{
+      id: string;
+      groupProgramSlotId: string;
+      blocks?: unknown[];
+      isCustomized?: boolean;
+      feedbackStatus?: string;
+    }>;
     conflicts?: unknown[];
   }) {
     const slots = opts?.slots ?? [
@@ -47,6 +53,7 @@ describe('GroupProgramService.materializeSessionsForAthlete', () => {
       find: jest.fn().mockResolvedValue(opts?.existing ?? []),
       create: jest.fn((row) => row),
       save: jest.fn(async (rows) => rows),
+      softDelete: jest.fn().mockResolvedValue(undefined),
     };
     service.planner = {
       cloneSessionBlocks: jest.fn((blocks) =>
@@ -123,6 +130,29 @@ describe('GroupProgramService.materializeSessionsForAthlete', () => {
     expect(result).toEqual({ created: 0, hadExisting: true });
     expect(service.sessionRepo.save).not.toHaveBeenCalled();
   });
+
+  it('reemplaza copias vacías para poder publicar el workout', async () => {
+    const { service } = buildService({
+      existing: [
+        {
+          id: 'empty-1',
+          groupProgramSlotId: 'slot-1',
+          blocks: [],
+          isCustomized: false,
+          feedbackStatus: 'none',
+        },
+      ],
+    });
+    const result = await service.materializeSessionsForAthlete(
+      program,
+      'ath-1',
+      actor,
+    );
+    expect(service.sessionRepo.softDelete).toHaveBeenCalledWith({ id: 'empty-1' });
+    expect(result.created).toBe(1);
+    const saved = service.sessionRepo.save.mock.calls[0][0];
+    expect(saved[0].coachStatus).toBe('published');
+  });
 });
 
 describe('GroupProgramService.materializeAthleteCalendar', () => {
@@ -152,5 +182,56 @@ describe('GroupProgramService.materializeAthleteCalendar', () => {
       id: 'coach',
     });
     expect(service.syncLinkedSessionsForAthlete).toHaveBeenCalled();
+  });
+});
+
+describe('GroupProgramService.promoteSafeDraftGroupSessions', () => {
+  it('publica borradores con circuitos y sin conflicto de lesión', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const service: any = Object.create(GroupProgramService.prototype);
+    const draft = {
+      id: 's1',
+      coachStatus: 'draft',
+      isCustomized: false,
+      safetyConflicts: [],
+      blocks: [{ id: 'c1' }],
+    };
+    service.sessionRepo = {
+      find: jest.fn().mockResolvedValue([draft]),
+      save: jest.fn(async (rows) => rows),
+    };
+
+    const n = await service.promoteSafeDraftGroupSessions('prog-1');
+    expect(n).toBe(1);
+    expect(draft.coachStatus).toBe('published');
+    expect(service.sessionRepo.save).toHaveBeenCalled();
+  });
+
+  it('no publica si hay lesión activa o la sesión está vacía', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const service: any = Object.create(GroupProgramService.prototype);
+    service.sessionRepo = {
+      find: jest.fn().mockResolvedValue([
+        {
+          id: 's1',
+          coachStatus: 'draft',
+          isCustomized: false,
+          safetyConflicts: [{ exerciseId: 'ex-1' }],
+          blocks: [{ id: 'c1' }],
+        },
+        {
+          id: 's2',
+          coachStatus: 'draft',
+          isCustomized: false,
+          safetyConflicts: [],
+          blocks: [],
+        },
+      ]),
+      save: jest.fn(),
+    };
+
+    const n = await service.promoteSafeDraftGroupSessions('prog-1');
+    expect(n).toBe(0);
+    expect(service.sessionRepo.save).not.toHaveBeenCalled();
   });
 });
