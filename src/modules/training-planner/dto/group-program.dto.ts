@@ -10,6 +10,7 @@ import {
   ArrayMaxSize,
   ValidateNested,
   ValidateIf,
+  Allow,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -181,6 +182,7 @@ export class EnrollGroupProgramDto {
   perAthlete?: AthleteTrainingDaysDto[];
 
   /** Fecha de inicio del atleta (YYYY-MM-DD). Ancla = lunes de esa semana. */
+  @Allow()
   @IsOptional()
   @IsString()
   startDate?: string;
@@ -206,6 +208,7 @@ export class TransferGroupProgramDto {
   trainingDays?: number[];
 
   /** Fecha de inicio en el programa destino (YYYY-MM-DD). */
+  @Allow()
   @IsOptional()
   @IsString()
   startDate?: string;
@@ -230,6 +233,7 @@ export class PlaceGroupProgramAthletesDto {
   athletes: PlaceGroupProgramAthleteDto[];
 
   /** Fecha de inicio para el lote (YYYY-MM-DD). */
+  @Allow()
   @IsOptional()
   @IsString()
   startDate?: string;
