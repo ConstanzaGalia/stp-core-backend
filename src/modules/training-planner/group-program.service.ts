@@ -408,6 +408,7 @@ export class GroupProgramService {
     programId: string,
     dto: EnrollGroupProgramDto,
     actor: User,
+    opts?: { skipAutoPublish?: boolean },
   ) {
     const program = await this.requireProgram(companyId, programId);
     const maxSessions = program.sessionsPerWeek ?? 3;
@@ -423,13 +424,15 @@ export class GroupProgramService {
     );
     const uniqueIds = [...new Set(dto.athleteIds)];
     const today = calendarDateInArgentina();
+    const enrollmentYmd = (dto.startDate?.slice(0, 10) || today).slice(0, 10);
     for (const athleteId of uniqueIds) {
       await this.planner.assertCanAccessTrainingAthlete(actor, athleteId, true);
       const trainingDays = perAthleteMap.get(athleteId) ?? batchDays;
       let row = await this.enrollRepo.findOne({
         where: { programId, athleteId },
       });
-      const scheduleAnchorDate = resolveEnrollmentScheduleAnchor(today);
+      const scheduleAnchorDate =
+        resolveEnrollmentScheduleAnchor(enrollmentYmd);
       if (!row) {
         row = this.enrollRepo.create({
           programId,
@@ -446,7 +449,10 @@ export class GroupProgramService {
         row.trainingDays = trainingDays;
       } else {
         row.trainingDays = trainingDays;
-        if (!row.scheduleAnchorDate) {
+        // Reasignación activa: actualizar ancla si mandaron fecha de inicio.
+        if (dto.startDate) {
+          row.scheduleAnchorDate = scheduleAnchorDate;
+        } else if (!row.scheduleAnchorDate) {
           row.scheduleAnchorDate = scheduleAnchorDate;
         }
         row.startWeekIndex = 1;
@@ -456,7 +462,12 @@ export class GroupProgramService {
       await this.syncLinkedSessionsForAthlete(program, athleteId, actor);
       await this.syncAthleteMacroFromGroupProgram(program, athleteId, row);
     }
-    return this.getProgramDetail(companyId, programId);
+    // Semanas ya armadas en la grilla: publicar al asignar.
+    const autoPublish = opts?.skipAutoPublish
+      ? { publishedWeeks: 0, failedSessions: 0 }
+      : await this.autoPublishWeeksWithSlots(companyId, programId, actor);
+    const programDetail = await this.getProgramDetail(companyId, programId);
+    return { ...programDetail, autoPublish };
   }
 
   async removeEnrollment(
@@ -484,6 +495,7 @@ export class GroupProgramService {
     athleteId: string,
     dto: TransferGroupProgramDto,
     actor: User,
+    opts?: { skipAutoPublish?: boolean },
   ) {
     if (fromProgramId === dto.targetProgramId) {
       throw new BadRequestException('El programa destino debe ser distinto.');
@@ -523,7 +535,8 @@ export class GroupProgramService {
       maxSessions,
     );
     const today = calendarDateInArgentina();
-    const scheduleAnchorDate = resolveEnrollmentScheduleAnchor(today);
+    const enrollmentYmd = (dto.startDate?.slice(0, 10) || today).slice(0, 10);
+    const scheduleAnchorDate = resolveEnrollmentScheduleAnchor(enrollmentYmd);
 
     let target = await this.enrollRepo.findOne({
       where: { programId: targetProgram.id, athleteId },
@@ -547,10 +560,14 @@ export class GroupProgramService {
     await this.materializeSessionsForAthlete(targetProgram, athleteId, actor);
     await this.syncLinkedSessionsForAthlete(targetProgram, athleteId, actor);
     await this.syncAthleteMacroFromGroupProgram(targetProgram, athleteId, target);
+    const autoPublish = opts?.skipAutoPublish
+      ? { publishedWeeks: 0, failedSessions: 0 }
+      : await this.autoPublishWeeksWithSlots(companyId, targetProgram.id, actor);
 
     return {
       fromProgramId: fromProgram.id,
       targetProgram: await this.getProgramDetail(companyId, targetProgram.id),
+      autoPublish,
     };
   }
 
@@ -706,6 +723,42 @@ export class GroupProgramService {
       failed: failed.length,
       total: sessions.length,
     };
+  }
+
+  /**
+   * Tras asignar un atleta: publica las semanas que ya tienen workouts en la
+   * grilla. Fallos por seguridad quedan en draft sin abortar el resto.
+   */
+  private async autoPublishWeeksWithSlots(
+    companyId: string,
+    programId: string,
+    actor: User,
+  ): Promise<{ publishedWeeks: number; failedSessions: number }> {
+    const slots = await this.slotRepo.find({
+      where: { programId },
+      select: ['weekIndex'],
+    });
+    const weekIndexes = [
+      ...new Set(slots.map((s) => s.weekIndex).filter((w) => w >= 1)),
+    ].sort((a, b) => a - b);
+
+    let publishedWeeks = 0;
+    let failedSessions = 0;
+    for (const weekIndex of weekIndexes) {
+      try {
+        const result = await this.publishWeek(
+          companyId,
+          programId,
+          weekIndex,
+          actor,
+        );
+        publishedWeeks += 1;
+        failedSessions += result.failed ?? 0;
+      } catch {
+        // Semana sin sesiones materializables o sin alumnos: continuar.
+      }
+    }
+    return { publishedWeeks, failedSessions };
   }
 
   /** Programas grupales activos de un atleta en el centro (ficha / portal). */
@@ -1336,8 +1389,13 @@ export class GroupProgramService {
           await this.enrollAthletes(
             companyId,
             programId,
-            { athleteIds: [athleteId], trainingDays },
+            {
+              athleteIds: [athleteId],
+              trainingDays,
+              ...(dto.startDate ? { startDate: dto.startDate } : {}),
+            },
             actor,
+            { skipAutoPublish: true },
           );
           enrolled += 1;
           continue;
@@ -1347,8 +1405,12 @@ export class GroupProgramService {
           companyId,
           decision.fromProgramId,
           athleteId,
-          { targetProgramId: programId },
+          {
+            targetProgramId: programId,
+            ...(dto.startDate ? { startDate: dto.startDate } : {}),
+          },
           actor,
+          { skipAutoPublish: true },
         );
         transferred += 1;
       } catch (err: unknown) {
@@ -1358,11 +1420,18 @@ export class GroupProgramService {
       }
     }
 
+    const autoPublish =
+      enrolled + transferred > 0
+        ? await this.autoPublishWeeksWithSlots(companyId, programId, actor)
+        : { publishedWeeks: 0, failedSessions: 0 };
+
     return {
       enrolled,
       transferred,
       skipped,
       errors,
+      publishedWeeks: autoPublish.publishedWeeks,
+      failedSessions: autoPublish.failedSessions,
       targetProgram: await this.getProgramDetail(companyId, programId),
     };
   }

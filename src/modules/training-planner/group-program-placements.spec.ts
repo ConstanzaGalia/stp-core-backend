@@ -16,6 +16,9 @@ describe('GroupProgramService.placeAthletes', () => {
     });
     service.enrollAthletes = jest.fn().mockResolvedValue({});
     service.transferAthlete = jest.fn().mockResolvedValue({});
+    service.autoPublishWeeksWithSlots = jest
+      .fn()
+      .mockResolvedValue({ publishedWeeks: 2, failedSessions: 0 });
     service.getProgramDetail = jest.fn().mockResolvedValue({ id: 'target', enrollments: [] });
     return { service, enrollRepo };
   }
@@ -48,6 +51,7 @@ describe('GroupProgramService.placeAthletes', () => {
       'target',
       { athleteIds: ['a1'], trainingDays: [0, 2, 4] },
       expect.anything(),
+      { skipAutoPublish: true },
     );
     expect(service.transferAthlete).toHaveBeenCalledTimes(1);
     expect(service.transferAthlete).toHaveBeenCalledWith(
@@ -56,12 +60,20 @@ describe('GroupProgramService.placeAthletes', () => {
       'a2',
       { targetProgramId: 'target' },
       expect.anything(),
+      { skipAutoPublish: true },
+    );
+    expect(service.autoPublishWeeksWithSlots).toHaveBeenCalledWith(
+      'company-1',
+      'target',
+      expect.anything(),
     );
     expect(result).toMatchObject({
       enrolled: 1,
       transferred: 1,
       skipped: 1,
       errors: [],
+      publishedWeeks: 2,
+      failedSessions: 0,
     });
   });
 
