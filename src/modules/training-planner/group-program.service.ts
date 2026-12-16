@@ -55,11 +55,6 @@ type MacroWeekLike = {
   excludedTemplateDayIds?: string[];
 };
 
-type SlotPrescriptionOverrides = {
-  prescribedSets?: number;
-  prescribedReps?: string;
-};
-
 function staffName(user: User): string {
   const parts = [user.name, user.lastName].filter(Boolean);
   return parts.length > 0 ? parts.join(' ') : user.email ?? 'Staff';
@@ -67,28 +62,6 @@ function staffName(user: User): string {
 
 function macroWeekIdFor(programId: string, weekIndex: number): string {
   return `group-program-${programId}-w-${weekIndex}`;
-}
-
-function parseSlotPrescriptionOverrides(
-  raw: Record<string, unknown> | null | undefined,
-): SlotPrescriptionOverrides | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const setsRaw = raw.prescribedSets;
-  const repsRaw = raw.prescribedReps;
-  const prescribedSets =
-    typeof setsRaw === 'number' && Number.isFinite(setsRaw) && setsRaw > 0
-      ? Math.round(setsRaw)
-      : typeof setsRaw === 'string' && Number(setsRaw) > 0
-        ? Math.round(Number(setsRaw))
-        : undefined;
-  const prescribedReps =
-    typeof repsRaw === 'string' && repsRaw.trim()
-      ? repsRaw.trim()
-      : typeof repsRaw === 'number' && Number.isFinite(repsRaw)
-        ? String(repsRaw)
-        : undefined;
-  if (prescribedSets == null && prescribedReps == null) return null;
-  return { prescribedSets, prescribedReps };
 }
 
 function applySuggestedLoads(
@@ -119,36 +92,8 @@ function applySuggestedLoads(
   });
 }
 
-/** Aplica series/reps del slot grupal sobre ejercicios de bloques MAIN (no EC). */
-function applyPrescriptionOverrides(
-  blocks: unknown[],
-  overrides: Record<string, unknown> | null | undefined,
-): unknown[] {
-  const parsed = parseSlotPrescriptionOverrides(overrides);
-  if (!parsed || !Array.isArray(blocks)) return blocks;
-  return blocks.map((block) => {
-    if (!block || typeof block !== 'object') return block;
-    const b = block as Record<string, unknown>;
-    if (b.isEC === true) return block;
-    const exercises = Array.isArray(b.exercises) ? b.exercises : [];
-    if (exercises.length === 0) return block;
-    return {
-      ...b,
-      exercises: exercises.map((ex) => {
-        if (!ex || typeof ex !== 'object') return ex;
-        const e = ex as Record<string, unknown>;
-        return {
-          ...e,
-          ...(parsed.prescribedSets != null
-            ? { prescribedSets: parsed.prescribedSets }
-            : {}),
-          ...(parsed.prescribedReps != null
-            ? { prescribedReps: parsed.prescribedReps }
-            : {}),
-        };
-      }),
-    };
-  });
+function templateBlocksAreUsable(blocks: unknown): blocks is unknown[] {
+  return Array.isArray(blocks) && blocks.length > 0;
 }
 
 function daysBetweenYmd(fromYmd: string, toYmd: string): number {
@@ -338,12 +283,18 @@ export class GroupProgramService {
       }
     }
 
-    const templateIds = [...new Set(dto.slots.map((s) => s.workoutTemplateId))];
-    const templates = await this.templateRepo.find({
-      where: { id: In(templateIds), companyId, isActive: true },
-    });
-    if (templates.length !== templateIds.length) {
-      throw new BadRequestException('Uno o más workouts no existen en este centro.');
+    const templateIds = [
+      ...new Set(dto.slots.map((s) => s.workoutTemplateId).filter(Boolean)),
+    ];
+    if (templateIds.length > 0) {
+      const templates = await this.templateRepo.find({
+        where: { id: In(templateIds), companyId, isActive: true },
+      });
+      if (templates.length !== templateIds.length) {
+        throw new BadRequestException(
+          'Uno o más workouts no existen en este centro.',
+        );
+      }
     }
 
     const existing = await this.slotRepo.find({ where: { programId } });
@@ -600,9 +551,14 @@ export class GroupProgramService {
     });
 
     if (sessions.length === 0) {
-      throw new BadRequestException(
-        `No hay sesiones para la semana ${weekIndex}. Inscribí alumnos y guardá la planificación con workouts en esa semana.`,
-      );
+      return {
+        weekIndex,
+        results: [],
+        published: 0,
+        failed: 0,
+        total: 0,
+        needsEnrollment: true,
+      };
     }
 
     const results: {
@@ -633,13 +589,12 @@ export class GroupProgramService {
           const template = slot
             ? templateMap.get(slot.workoutTemplateId)
             : undefined;
-          if (template && Array.isArray(template.blocks) && template.blocks.length > 0) {
+          if (template && templateBlocksAreUsable(template.blocks)) {
             const loadMap = await this.buildLoadMapForAthlete(session.athleteId);
-            blocks = applyPrescriptionOverrides(
+            blocks = applySuggestedLoads(
               this.planner.cloneSessionBlocks(template.blocks),
-              slot.prescriptionOverrides,
+              loadMap,
             );
-            blocks = applySuggestedLoads(blocks, loadMap);
             session.blocks = blocks;
             session.sourceWorkoutTemplateId = template.id;
             session.pattern = template.pattern ?? session.pattern ?? 'libre';
@@ -752,10 +707,10 @@ export class GroupProgramService {
           weekIndex,
           actor,
         );
-        publishedWeeks += 1;
+        if ((result.published ?? 0) > 0) publishedWeeks += 1;
         failedSessions += result.failed ?? 0;
       } catch {
-        // Semana sin sesiones materializables o sin alumnos: continuar.
+        // Semana sin workouts o fallos de seguridad: continuar el lote.
       }
     }
     return { publishedWeeks, failedSessions };
@@ -1512,7 +1467,6 @@ export class GroupProgramService {
       let blocks = this.planner.cloneSessionBlocks(
         Array.isArray(template.blocks) ? template.blocks : [],
       );
-      blocks = applyPrescriptionOverrides(blocks, slot.prescriptionOverrides);
       blocks = applySuggestedLoads(blocks, loadMap);
       const safety = await this.planner.evaluateSessionBlocksSafety(
         athleteId,
@@ -1628,7 +1582,6 @@ export class GroupProgramService {
       let blocks = this.planner.cloneSessionBlocks(
         Array.isArray(template.blocks) ? template.blocks : [],
       );
-      blocks = applyPrescriptionOverrides(blocks, slot.prescriptionOverrides);
       blocks = applySuggestedLoads(blocks, loadMap);
       const safety = await this.planner.evaluateSessionBlocksSafety(
         athleteId,

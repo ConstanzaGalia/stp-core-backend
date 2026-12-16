@@ -1,0 +1,72 @@
+import 'reflect-metadata';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import {
+  CreateGroupProgramDto,
+  EnrollGroupProgramDto,
+  GroupProgramSlotInputDto,
+  PlaceGroupProgramAthletesDto,
+  ReplaceGroupProgramSlotsDto,
+} from './dto/group-program.dto';
+
+describe('group-program DTOs', () => {
+  it('convierte weeksCount y sessionsPerWeek string a número', async () => {
+    const dto = plainToInstance(CreateGroupProgramDto, {
+      name: 'Adaptación 1',
+      weeksCount: '4',
+      sessionsPerWeek: '3',
+      trainingDays: ['0', '2', '4'],
+    });
+    const errors = await validate(dto);
+    expect(errors).toEqual([]);
+    expect(dto.weeksCount).toBe(4);
+    expect(dto.sessionsPerWeek).toBe(3);
+    expect(dto.trainingDays).toEqual([0, 2, 4]);
+  });
+
+  it('acepta slots sin dayOfWeek ni notes nulos', async () => {
+    const dto = plainToInstance(ReplaceGroupProgramSlotsDto, {
+      slots: [
+        {
+          weekIndex: '1',
+          sessionOrdinal: '2',
+          workoutTemplateId: '11111111-1111-4111-8111-111111111111',
+          weekType: 'carga',
+        },
+      ],
+    });
+    const errors = await validate(dto);
+    expect(errors).toEqual([]);
+    expect(dto.slots[0].weekIndex).toBe(1);
+    expect(dto.slots[0].sessionOrdinal).toBe(2);
+  });
+
+  it('acepta dayOfWeek y notes en null', async () => {
+    const slot = plainToInstance(GroupProgramSlotInputDto, {
+      weekIndex: 1,
+      sessionOrdinal: 1,
+      workoutTemplateId: '11111111-1111-4111-8111-111111111111',
+      dayOfWeek: null,
+      notes: null,
+    });
+    const errors = await validate(slot);
+    expect(errors).toEqual([]);
+  });
+
+  it('rechaza athleteIds que no son UUID', async () => {
+    const dto = plainToInstance(EnrollGroupProgramDto, {
+      athleteIds: ['not-a-uuid'],
+      trainingDays: [0, 2, 4],
+    });
+    const errors = await validate(dto);
+    expect(errors.length).toBeGreaterThan(0);
+  });
+
+  it('ignora fromProgramId vacío en placements', async () => {
+    const dto = plainToInstance(PlaceGroupProgramAthletesDto, {
+      athletes: [{ athleteId: '11111111-1111-4111-8111-111111111111', fromProgramId: '' }],
+    });
+    const errors = await validate(dto);
+    expect(errors).toEqual([]);
+  });
+});
