@@ -409,11 +409,10 @@ export class GroupProgramService {
         row.startWeekIndex = 1;
       }
       await this.enrollRepo.save(row);
-      await this.materializeSessionsForAthlete(program, athleteId, actor);
-      await this.syncLinkedSessionsForAthlete(program, athleteId, actor);
+      await this.materializeAthleteCalendar(program, athleteId, actor);
       await this.syncAthleteMacroFromGroupProgram(program, athleteId, row);
     }
-    // Semanas ya armadas en la grilla: publicar al asignar.
+    // Las sesiones ya quedan publicadas al materializar; acá solo resumimos.
     const autoPublish = opts?.skipAutoPublish
       ? { publishedWeeks: 0, failedSessions: 0 }
       : await this.autoPublishWeeksWithSlots(companyId, programId, actor);
@@ -508,8 +507,7 @@ export class GroupProgramService {
       target.trainingDays = trainingDays;
     }
     await this.enrollRepo.save(target);
-    await this.materializeSessionsForAthlete(targetProgram, athleteId, actor);
-    await this.syncLinkedSessionsForAthlete(targetProgram, athleteId, actor);
+    await this.materializeAthleteCalendar(targetProgram, athleteId, actor);
     await this.syncAthleteMacroFromGroupProgram(targetProgram, athleteId, target);
     const autoPublish = opts?.skipAutoPublish
       ? { publishedWeeks: 0, failedSessions: 0 }
@@ -541,9 +539,6 @@ export class GroupProgramService {
         `La semana ${weekIndex} no tiene workouts asignados. Guardá la planificación antes de publicar.`,
       );
     }
-
-    // Asegura sesiones materializadas para todos los inscriptos activos.
-    await this.syncAllSessionsForProgram(programId, actor);
 
     const macroWeekId = macroWeekIdFor(programId, weekIndex);
     const sessions = await this.sessionRepo.find({
@@ -582,6 +577,18 @@ export class GroupProgramService {
     for (const session of sessions) {
       try {
         let blocks = Array.isArray(session.blocks) ? session.blocks : [];
+
+        if (
+          (session.coachStatus ?? 'draft') === 'published' &&
+          blocks.length > 0
+        ) {
+          results.push({
+            sessionId: session.id,
+            athleteId: session.athleteId,
+            ok: true,
+          });
+          continue;
+        }
 
         // Si quedó vacía (p.ej. se inscribió antes de guardar workouts), rehidratar desde el slot.
         if (blocks.length === 0 && session.groupProgramSlotId) {
@@ -681,39 +688,29 @@ export class GroupProgramService {
   }
 
   /**
-   * Tras asignar un atleta: publica las semanas que ya tienen workouts en la
-   * grilla. Fallos por seguridad quedan en draft sin abortar el resto.
+   * Resumen barato tras inscribir: las sesiones ya se publican al materializar.
+   * No vuelve a publicar semana a semana (eso re-sincronizaba a todos y timeout).
    */
   private async autoPublishWeeksWithSlots(
     companyId: string,
     programId: string,
     actor: User,
   ): Promise<{ publishedWeeks: number; failedSessions: number }> {
-    const slots = await this.slotRepo.find({
-      where: { programId },
-      select: ['weekIndex'],
+    const program = await this.requireProgram(companyId, programId);
+    const publishedWeeks = await this.loadPublishedWeekIndexes(programId);
+    const failedSessions = await this.sessionRepo.count({
+      where: { groupProgramId: programId, coachStatus: 'draft' },
     });
-    const weekIndexes = [
-      ...new Set(slots.map((s) => s.weekIndex).filter((w) => w >= 1)),
-    ].sort((a, b) => a - b);
-
-    let publishedWeeks = 0;
-    let failedSessions = 0;
-    for (const weekIndex of weekIndexes) {
-      try {
-        const result = await this.publishWeek(
-          companyId,
-          programId,
-          weekIndex,
-          actor,
-        );
-        if ((result.published ?? 0) > 0) publishedWeeks += 1;
-        failedSessions += result.failed ?? 0;
-      } catch {
-        // Semana sin workouts o fallos de seguridad: continuar el lote.
-      }
+    if (publishedWeeks.size > 0 && program.status === 'draft') {
+      program.status = 'active';
+      program.lastEditedByUserId = actor.id;
+      program.lastEditedByName = staffName(actor);
+      await this.programRepo.save(program);
     }
-    return { publishedWeeks, failedSessions };
+    return {
+      publishedWeeks: publishedWeeks.size,
+      failedSessions,
+    };
   }
 
   /** Programas grupales activos de un atleta en el centro (ficha / portal). */
@@ -1073,9 +1070,29 @@ export class GroupProgramService {
     const program = await this.programRepo.findOne({ where: { id: programId } });
     if (!program) return;
     for (const e of enrollments) {
+      // Grilla cambió: hay que crear faltantes y re-sincronizar las existentes.
       await this.materializeSessionsForAthlete(program, e.athleteId, actor);
       await this.syncLinkedSessionsForAthlete(program, e.athleteId, actor);
       await this.syncAthleteMacroFromGroupProgram(program, e.athleteId, e);
+    }
+  }
+
+  /**
+   * Inscripción / transferencia: crea las sesiones ya visibles en el calendario
+   * del atleta. Solo re-sincroniza copias existentes (cambio de días / reingreso).
+   */
+  private async materializeAthleteCalendar(
+    program: STPGroupProgram,
+    athleteId: string,
+    actor: User,
+  ) {
+    const materialized = await this.materializeSessionsForAthlete(
+      program,
+      athleteId,
+      actor,
+    );
+    if (materialized.hadExisting) {
+      await this.syncLinkedSessionsForAthlete(program, athleteId, actor);
     }
   }
 
@@ -1419,38 +1436,51 @@ export class GroupProgramService {
     program: STPGroupProgram,
     athleteId: string,
     actor: User,
-  ) {
+  ): Promise<{ created: number; hadExisting: boolean }> {
     const enrollment = await this.enrollRepo.findOne({
       where: { programId: program.id, athleteId, status: 'active' },
     });
-    if (!enrollment) return;
+    if (!enrollment) return { created: 0, hadExisting: false };
 
     const slots = await this.slotRepo.find({
       where: { programId: program.id },
       order: { weekIndex: 'ASC', sessionOrdinal: 'ASC' },
     });
-    const templateIds = [...new Set(slots.map((s) => s.workoutTemplateId))];
-    const templates = await this.templateRepo.find({
-      where: { id: In(templateIds) },
-    });
+    const templateIds = [
+      ...new Set(slots.map((s) => s.workoutTemplateId).filter(Boolean)),
+    ];
+    const templates =
+      templateIds.length > 0
+        ? await this.templateRepo.find({ where: { id: In(templateIds) } })
+        : [];
     const templateMap = new Map(templates.map((t) => [t.id, t]));
     const loadMap = await this.buildLoadMapForAthlete(athleteId);
     const anchorDate = this.enrollmentAnchorDate(enrollment, program);
     const athleteDays = this.resolveAthleteTrainingDays(enrollment, program);
-    const publishedWeeks = await this.loadPublishedWeekIndexes(program.id);
 
-    const toSave: STPSessionInstance[] = [];
+    const existingRows = await this.sessionRepo.find({
+      where: { athleteId, groupProgramId: program.id },
+      select: ['id', 'groupProgramSlotId'],
+    });
+    const existingBySlot = new Set(
+      existingRows
+        .map((s) => s.groupProgramSlotId)
+        .filter((id): id is string => Boolean(id)),
+    );
+
+    const pending: Array<{
+      slot: STPGroupProgramSlot;
+      template: STPWorkoutTemplate;
+      scheduledDate: string;
+      weekStartDate: string;
+      weekLabel: string;
+      blocks: unknown[];
+    }> = [];
 
     for (const slot of slots) {
       if (slot.weekIndex < enrollment.startWeekIndex) continue;
       if (slot.sessionOrdinal > athleteDays.length) continue;
-      const existing = await this.sessionRepo.findOne({
-        where: {
-          athleteId,
-          groupProgramSlotId: slot.id,
-        },
-      });
-      if (existing) continue;
+      if (existingBySlot.has(slot.id)) continue;
 
       const template = templateMap.get(slot.workoutTemplateId);
       if (!template) continue;
@@ -1462,50 +1492,61 @@ export class GroupProgramService {
         athleteDays,
       );
       if (!scheduledDate) continue;
-      const weekStartDate = weekStartDateForProgram(anchorDate, slot.weekIndex);
-      const weekLabel = `Microciclo ${slot.weekIndex} de ${program.weeksCount}`;
+
       let blocks = this.planner.cloneSessionBlocks(
         Array.isArray(template.blocks) ? template.blocks : [],
       );
       blocks = applySuggestedLoads(blocks, loadMap);
-      const safety = await this.planner.evaluateSessionBlocksSafety(
-        athleteId,
+      pending.push({
+        slot,
+        template,
+        scheduledDate,
+        weekStartDate: weekStartDateForProgram(anchorDate, slot.weekIndex),
+        weekLabel: `Microciclo ${slot.weekIndex} de ${program.weeksCount}`,
         blocks,
-      );
+      });
+    }
 
-      const weekAlreadyPublished = publishedWeeks.has(slot.weekIndex);
-      const canAutoPublish =
-        weekAlreadyPublished && safety.conflicts.length === 0;
+    if (pending.length === 0) {
+      return { created: 0, hadExisting: existingRows.length > 0 };
+    }
 
-      const entity = this.sessionRepo.create({
+    const safeties = await this.planner.evaluateManySessionBlocksSafety(
+      athleteId,
+      pending.map((item) => item.blocks),
+    );
+
+    const toSave = pending.map((item, index) => {
+      const safety = safeties[index] ?? { conflicts: [], warnings: [] };
+      return this.sessionRepo.create({
         id: `session-${randomUUID()}`,
         athleteId,
         macroPlanId: null,
-        macroWeekId: macroWeekIdFor(program.id, slot.weekIndex),
-        weekStartDate,
-        weekLabel,
-        sessionOrdinal: slot.sessionOrdinal,
-        scheduledDate,
+        macroWeekId: macroWeekIdFor(program.id, item.slot.weekIndex),
+        weekStartDate: item.weekStartDate,
+        weekLabel: item.weekLabel,
+        sessionOrdinal: item.slot.sessionOrdinal,
+        scheduledDate: item.scheduledDate,
         phase: program.phase,
-        weekType: slot.weekType,
-        pattern: template.pattern ?? 'libre',
+        weekType: item.slot.weekType,
+        pattern: item.template.pattern ?? 'libre',
         templateId: 'group-program',
-        templateDayId: slot.id,
-        enduranceFormat: template.enduranceFormat,
-        enduranceConfig: template.enduranceConfig,
+        templateDayId: item.slot.id,
+        enduranceFormat: item.template.enduranceFormat,
+        enduranceConfig: item.template.enduranceConfig,
         progressionConfig: null,
         warnings: mergeSessionWarnings([], safety.warnings),
-        blocks,
+        blocks: item.blocks,
         feedbackStatus: 'none',
         feedback: null,
         review: null,
         athleteCompletionStatus: 'pending',
-        // Si la semana ya se publicó para el grupo, el que entra tarde hereda publicado.
-        coachStatus: canAutoPublish ? 'published' : 'draft',
-        sourceWorkoutTemplateId: template.id,
+        // Visible en el calendario del atleta al inscribir, salvo conflicto de lesión.
+        coachStatus: safety.conflicts.length === 0 ? 'published' : 'draft',
+        sourceWorkoutTemplateId: item.template.id,
         safetyConflicts: safety.conflicts,
         groupProgramId: program.id,
-        groupProgramSlotId: slot.id,
+        groupProgramSlotId: item.slot.id,
         isCustomized: false,
         notes: null,
         coachObservations: null,
@@ -1514,12 +1555,10 @@ export class GroupProgramService {
         lastSavedByUserId: actor.id,
         lastSavedByName: staffName(actor),
       });
-      toSave.push(entity);
-    }
+    });
 
-    if (toSave.length > 0) {
-      await this.sessionRepo.save(toSave);
-    }
+    await this.sessionRepo.save(toSave);
+    return { created: toSave.length, hadExisting: existingRows.length > 0 };
   }
 
   private async syncLinkedSessionsForAthlete(
@@ -1544,12 +1583,23 @@ export class GroupProgramService {
 
     const slots = await this.slotRepo.find({ where: { programId: program.id } });
     const slotMap = new Map(slots.map((s) => [s.id, s]));
-    const templateIds = [...new Set(slots.map((s) => s.workoutTemplateId))];
-    const templates = await this.templateRepo.find({
-      where: { id: In(templateIds) },
-    });
+    const templateIds = [
+      ...new Set(slots.map((s) => s.workoutTemplateId).filter(Boolean)),
+    ];
+    const templates =
+      templateIds.length > 0
+        ? await this.templateRepo.find({ where: { id: In(templateIds) } })
+        : [];
     const templateMap = new Map(templates.map((t) => [t.id, t]));
     const loadMap = await this.buildLoadMapForAthlete(athleteId);
+
+    const pending: Array<{
+      session: STPSessionInstance;
+      slot: STPGroupProgramSlot;
+      template: STPWorkoutTemplate;
+      scheduledDate: string;
+      blocks: unknown[];
+    }> = [];
 
     for (const session of sessions) {
       if (session.scheduledDate < today) continue;
@@ -1583,30 +1633,46 @@ export class GroupProgramService {
         Array.isArray(template.blocks) ? template.blocks : [],
       );
       blocks = applySuggestedLoads(blocks, loadMap);
-      const safety = await this.planner.evaluateSessionBlocksSafety(
-        athleteId,
-        blocks,
+      pending.push({ session, slot, template, scheduledDate, blocks });
+    }
+
+    if (pending.length === 0) return;
+
+    const safeties = await this.planner.evaluateManySessionBlocksSafety(
+      athleteId,
+      pending.map((item) => item.blocks),
+    );
+
+    const toSave = pending.map((item, index) => {
+      const safety = safeties[index] ?? { conflicts: [], warnings: [] };
+      const session = item.session;
+      session.blocks = item.blocks;
+      session.scheduledDate = item.scheduledDate;
+      session.weekStartDate = weekStartDateForProgram(
+        anchorDate,
+        item.slot.weekIndex,
       );
-      session.blocks = blocks;
-      session.scheduledDate = scheduledDate;
-      session.weekStartDate = weekStartDateForProgram(anchorDate, slot.weekIndex);
-      session.sessionOrdinal = slot.sessionOrdinal;
-      session.weekLabel = `Microciclo ${slot.weekIndex} de ${program.weeksCount}`;
+      session.sessionOrdinal = item.slot.sessionOrdinal;
+      session.weekLabel = `Microciclo ${item.slot.weekIndex} de ${program.weeksCount}`;
       session.phase = program.phase;
-      session.weekType = slot.weekType;
-      session.pattern = template.pattern ?? 'libre';
-      session.enduranceFormat = template.enduranceFormat;
-      session.enduranceConfig = template.enduranceConfig;
-      session.sourceWorkoutTemplateId = template.id;
-      session.warnings = mergeSessionWarnings(session.warnings ?? [], safety.warnings);
+      session.weekType = item.slot.weekType;
+      session.pattern = item.template.pattern ?? 'libre';
+      session.enduranceFormat = item.template.enduranceFormat;
+      session.enduranceConfig = item.template.enduranceConfig;
+      session.sourceWorkoutTemplateId = item.template.id;
+      session.warnings = mergeSessionWarnings(
+        session.warnings ?? [],
+        safety.warnings,
+      );
       session.safetyConflicts = safety.conflicts;
-      if (safety.conflicts.length > 0) {
-        session.coachStatus = 'draft';
-      }
+      session.coachStatus =
+        safety.conflicts.length > 0 ? 'draft' : 'published';
       session.lastSavedByUserId = actor.id;
       session.lastSavedByName = staffName(actor);
-      await this.sessionRepo.save(session);
-    }
+      return session;
+    });
+
+    await this.sessionRepo.save(toSave);
   }
 
   private async buildLoadMapForAthlete(

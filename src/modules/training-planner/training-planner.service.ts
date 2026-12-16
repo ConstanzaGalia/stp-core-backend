@@ -978,11 +978,30 @@ export class TrainingPlannerService {
     athleteId: string,
     blocks: unknown[],
   ): Promise<{ conflicts: SafetyConflict[]; warnings: string[] }> {
+    const [result] = await this.evaluateManySessionBlocksSafety(athleteId, [
+      blocks,
+    ]);
+    return result ?? { conflicts: [], warnings: [] };
+  }
+
+  /**
+   * Evalúa N copias de bloques con un solo fetch de lesiones y ejercicios.
+   * Usado al materializar / sincronizar programas grupales.
+   */
+  async evaluateManySessionBlocksSafety(
+    athleteId: string,
+    blocksList: unknown[][],
+  ): Promise<Array<{ conflicts: SafetyConflict[]; warnings: string[] }>> {
+    if (blocksList.length === 0) return [];
     const activeTags = await this.injuriesService.getActiveTags(athleteId);
     const activeKeys = activeTags
       .map((t) => t.key)
       .filter((k): k is string => typeof k === 'string' && !!k.trim());
-    const exerciseIds = collectSafetyExerciseIds(blocks);
+    const exerciseIds = [
+      ...new Set(
+        blocksList.flatMap((blocks) => collectSafetyExerciseIds(blocks)),
+      ),
+    ];
     const exercises =
       exerciseIds.length > 0
         ? await this.exerciseRepo.find({
@@ -1000,11 +1019,13 @@ export class TrainingPlannerService {
         },
       ]),
     );
-    const conflicts = detectSafetyConflicts(blocks, exercisesById, activeKeys);
-    return {
-      conflicts,
-      warnings: buildSafetyConflictWarnings(conflicts),
-    };
+    return blocksList.map((blocks) => {
+      const conflicts = detectSafetyConflicts(blocks, exercisesById, activeKeys);
+      return {
+        conflicts,
+        warnings: buildSafetyConflictWarnings(conflicts),
+      };
+    });
   }
 
   /**
