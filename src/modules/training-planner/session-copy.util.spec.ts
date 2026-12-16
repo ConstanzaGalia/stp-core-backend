@@ -8,6 +8,7 @@ import {
   isWeekOpenForPaste,
   mapCopiedSessionDate,
   nextSessionOrdinal,
+  resolveCopiedTemplateAnchor,
 } from './session-copy.util';
 
 describe('cloneBlocksForCopy', () => {
@@ -170,5 +171,37 @@ describe('buildCopiedWeekLabel / ordinals / safety count', () => {
         {},
       ]),
     ).toBe(1);
+  });
+});
+
+describe('resolveCopiedTemplateAnchor', () => {
+  it('en otro alumno usa libre, aunque el origen tenga template propio', () => {
+    expect(
+      resolveCopiedTemplateAnchor({
+        sourceTemplateId: 'wt-origin',
+        sourceTemplateDayId: 'day-origin',
+        sameAthlete: false,
+      }),
+    ).toEqual({ templateId: 'libre', templateDayId: 'libre' });
+  });
+
+  it('en el mismo alumno conserva el template semanal', () => {
+    expect(
+      resolveCopiedTemplateAnchor({
+        sourceTemplateId: 'wt-origin',
+        sourceTemplateDayId: 'day-origin',
+        sameAthlete: true,
+      }),
+    ).toEqual({ templateId: 'wt-origin', templateDayId: 'day-origin' });
+  });
+
+  it('nunca conserva anclas de programa grupal', () => {
+    expect(
+      resolveCopiedTemplateAnchor({
+        sourceTemplateId: 'group-program',
+        sourceTemplateDayId: 'slot-1',
+        sameAthlete: true,
+      }),
+    ).toEqual({ templateId: 'libre', templateDayId: 'libre' });
   });
 });

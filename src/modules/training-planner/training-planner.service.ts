@@ -68,6 +68,7 @@ import {
   countSessionsWithSafetyConflicts,
   findMacroWeekById,
   isWeekOpenForPaste,
+  resolveCopiedTemplateAnchor,
   mapCopiedSessionDate,
   nextSessionOrdinal,
 } from './session-copy.util';
@@ -864,11 +865,13 @@ export class TrainingPlannerService {
     const safety = await this.evaluateSessionSafety(data.athleteId, blocks);
     const requestedCoachStatus =
       data.coachStatus ?? existing?.coachStatus ?? 'published';
-    // Nunca publicar con conflictos de lesión
+    // Nunca publicar con conflictos de lesión.
+    // Un save en draft no despublica: un autosave viejo no puede tapar un publish.
     const coachStatus =
       safety.conflicts.length > 0
         ? 'draft'
-        : requestedCoachStatus === 'published'
+        : requestedCoachStatus === 'published' ||
+            existing?.coachStatus === 'published'
           ? 'published'
           : 'draft';
 
@@ -1386,6 +1389,11 @@ export class TrainingPlannerService {
       blocks,
     );
     const displayName = formatStaffDisplayName(params.actor);
+    const template = resolveCopiedTemplateAnchor({
+      sourceTemplateId: params.source.templateId,
+      sourceTemplateDayId: params.source.templateDayId,
+      sameAthlete: params.source.athleteId === params.targetAthleteId,
+    });
     const entity = this.sessionRepo.create({
       id: `session-${randomUUID()}`,
       athleteId: params.targetAthleteId,
@@ -1398,8 +1406,8 @@ export class TrainingPlannerService {
       phase: params.phase,
       weekType: params.weekType,
       pattern: params.source.pattern,
-      templateId: params.source.templateId ?? 'libre',
-      templateDayId: params.source.templateDayId ?? 'libre',
+      templateId: template.templateId,
+      templateDayId: template.templateDayId,
       enduranceFormat: params.source.enduranceFormat ?? null,
       enduranceConfig: params.source.enduranceConfig ?? null,
       progressionConfig: params.source.progressionConfig ?? null,
