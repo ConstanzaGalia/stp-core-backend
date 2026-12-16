@@ -9,6 +9,7 @@ import {
   ArrayMinSize,
   ArrayMaxSize,
   ValidateNested,
+  ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -33,11 +34,13 @@ export class CreateGroupProgramDto {
   @IsString()
   startDate?: string;
 
+  @Type(() => Number)
   @IsInt()
   @Min(1)
   @Max(52)
   weeksCount: number;
 
+  @Type(() => Number)
   @IsInt()
   @Min(2)
   @Max(5)
@@ -46,6 +49,7 @@ export class CreateGroupProgramDto {
   /** Días sugeridos para inscripción; si omiten se usan presets. */
   @IsOptional()
   @IsArray()
+  @Type(() => Number)
   @IsInt({ each: true })
   trainingDays?: number[];
 }
@@ -72,12 +76,14 @@ export class UpdateGroupProgramDto {
   startDate?: string;
 
   @IsOptional()
+  @Type(() => Number)
   @IsInt()
   @Min(1)
   @Max(52)
   weeksCount?: number;
 
   @IsOptional()
+  @Type(() => Number)
   @IsInt()
   @Min(2)
   @Max(5)
@@ -85,6 +91,7 @@ export class UpdateGroupProgramDto {
 
   @IsOptional()
   @IsArray()
+  @Type(() => Number)
   @IsInt({ each: true })
   trainingDays?: number[];
 
@@ -98,10 +105,12 @@ export class GroupProgramSlotInputDto {
   @IsUUID()
   id?: string;
 
+  @Type(() => Number)
   @IsInt()
   @Min(1)
   weekIndex: number;
 
+  @Type(() => Number)
   @IsInt()
   @Min(1)
   @Max(5)
@@ -109,6 +118,8 @@ export class GroupProgramSlotInputDto {
 
   /** Legacy opcional; se ignora al materializar. */
   @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
+  @Type(() => Number)
   @IsInt()
   @Min(0)
   @Max(6)
@@ -125,6 +136,7 @@ export class GroupProgramSlotInputDto {
   prescriptionOverrides?: Record<string, unknown> | null;
 
   @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined)
   @IsString()
   notes?: string | null;
 }
@@ -143,6 +155,7 @@ export class AthleteTrainingDaysDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(5)
+  @Type(() => Number)
   @IsInt({ each: true })
   trainingDays: number[];
 }
@@ -157,6 +170,7 @@ export class EnrollGroupProgramDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(5)
+  @Type(() => Number)
   @IsInt({ each: true })
   trainingDays: number[];
 
@@ -173,6 +187,7 @@ export class EnrollGroupProgramDto {
 
   /** @deprecated La progresión personal siempre arranca en semana 1 con ancla propia. */
   @IsOptional()
+  @Type(() => Number)
   @IsInt()
   @Min(1)
   startWeekIndex?: number;
@@ -186,6 +201,7 @@ export class TransferGroupProgramDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(5)
+  @Type(() => Number)
   @IsInt({ each: true })
   trainingDays?: number[];
 
@@ -201,6 +217,7 @@ export class PlaceGroupProgramAthleteDto {
 
   /** Programa de origen si el alumno ya está en otra fase/programa. */
   @IsOptional()
+  @ValidateIf((_, v) => v !== null && v !== undefined && v !== '')
   @IsUUID()
   fromProgramId?: string;
 }
