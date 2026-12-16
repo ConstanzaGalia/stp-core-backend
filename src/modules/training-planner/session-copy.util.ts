@@ -22,6 +22,22 @@ export type MacroWeekLike = {
   weekIndex?: number | null;
 };
 
+/** IDs de template del origen no sirven en otro alumno ni en programas grupales. */
+export function resolveCopiedTemplateAnchor(params: {
+  sourceTemplateId?: string | null;
+  sourceTemplateDayId?: string | null;
+  sameAthlete: boolean;
+}): { templateId: string; templateDayId: string } {
+  const templateId = (params.sourceTemplateId ?? '').trim() || 'libre';
+  const templateDayId = (params.sourceTemplateDayId ?? '').trim() || 'libre';
+  const foreignTemplate =
+    templateId === 'group-program' || templateDayId === 'group-program';
+  if (!params.sameAthlete || foreignTemplate) {
+    return { templateId: 'libre', templateDayId: 'libre' };
+  }
+  return { templateId, templateDayId };
+}
+
 /**
  * Clona circuitos para copiar/instanciar: IDs nuevos, sin feedback ni asistencia.
  */

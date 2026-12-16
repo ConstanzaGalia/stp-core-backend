@@ -314,6 +314,36 @@ describe('TrainingPlannerService.copyWeek / copySession', () => {
     expect(result.sessions[0].scheduledDate).toBe('2099-01-06');
     expect(result.sessions[0].sessionOrdinal).toBe(1);
     expect(result.sessions[0].id).not.toBe('session-source');
+    expect(result.sessions[0].templateId).toBe('libre');
+    expect(result.sessions[0].templateDayId).toBe('libre');
+  });
+
+  it('en otro alumno descarta templateId del origen y de programa grupal', async () => {
+    const { service, sessionRepo } = setup();
+    sessionRepo.findOne.mockResolvedValue(
+      sourceSession({
+        templateId: 'wt-origin',
+        templateDayId: 'day-origin',
+        groupProgramId: 'gp-1',
+      }),
+    );
+    sessionRepo.find.mockResolvedValue([]);
+
+    const result = await service.copySession(
+      'session-source',
+      {
+        sourceAthleteId: SOURCE_ATHLETE,
+        targetAthleteId: TARGET_ATHLETE,
+        targetMacroPlanId: TARGET_PLAN,
+        targetMacroWeekId: TARGET_WEEK,
+        scheduledDate: '2099-01-06',
+      },
+      admin(),
+    );
+
+    expect(result.sessions[0].templateId).toBe('libre');
+    expect(result.sessions[0].templateDayId).toBe('libre');
+    expect(result.sessions[0].groupProgramId).toBeNull();
   });
 
   it('no copia a una semana que ya terminó', async () => {
