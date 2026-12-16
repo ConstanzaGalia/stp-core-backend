@@ -71,6 +71,7 @@ import {
   resolveCopiedTemplateAnchor,
   mapCopiedSessionDate,
   nextSessionOrdinal,
+  isLibreSessionPattern,
 } from './session-copy.util';
 import {
   EXERCISE_PUBLISHER_COMPANY_IDS,
@@ -2735,7 +2736,7 @@ export class TrainingPlannerService {
     if (!entity) throw new NotFoundException('Sesión no encontrada');
 
     const blocks = Array.isArray(entity.blocks) ? entity.blocks : [];
-    if (blocks.length === 0) {
+    if (blocks.length === 0 && !isLibreSessionPattern(entity.pattern)) {
       throw new BadRequestException(
         'No se puede publicar una sesión sin circuitos.',
       );
