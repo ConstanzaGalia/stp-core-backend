@@ -166,6 +166,11 @@ export class EnrollGroupProgramDto {
   @Type(() => AthleteTrainingDaysDto)
   perAthlete?: AthleteTrainingDaysDto[];
 
+  /** Fecha de inicio del atleta (YYYY-MM-DD). Ancla = lunes de esa semana. */
+  @IsOptional()
+  @IsString()
+  startDate?: string;
+
   /** @deprecated La progresión personal siempre arranca en semana 1 con ancla propia. */
   @IsOptional()
   @IsInt()
@@ -183,6 +188,11 @@ export class TransferGroupProgramDto {
   @ArrayMaxSize(5)
   @IsInt({ each: true })
   trainingDays?: number[];
+
+  /** Fecha de inicio en el programa destino (YYYY-MM-DD). */
+  @IsOptional()
+  @IsString()
+  startDate?: string;
 }
 
 export class PlaceGroupProgramAthleteDto {
@@ -201,4 +211,9 @@ export class PlaceGroupProgramAthletesDto {
   @ValidateNested({ each: true })
   @Type(() => PlaceGroupProgramAthleteDto)
   athletes: PlaceGroupProgramAthleteDto[];
+
+  /** Fecha de inicio para el lote (YYYY-MM-DD). */
+  @IsOptional()
+  @IsString()
+  startDate?: string;
 }
