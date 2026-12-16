@@ -222,4 +222,33 @@ describe('TrainingPlannerService.saveSession after copy/publish', () => {
     expect(saved.coachStatus).toBe('published');
     expect(result.coachStatus).toBe('published');
   });
+
+  it('publishSession publica una sesión libre copiada aunque no tenga circuitos', async () => {
+    const existing = existingSession({
+      coachStatus: 'draft',
+      pattern: 'libre',
+      blocks: [],
+      notes: 'Salida de running 30 min',
+    });
+    const { service, sessionRepo } = setup(existing);
+
+    const result = await service.publishSession(existing.id, ATHLETE, admin());
+
+    const saved = sessionRepo.save.mock.calls[0][0] as STPSessionInstance;
+    expect(saved.coachStatus).toBe('published');
+    expect(result.coachStatus).toBe('published');
+  });
+
+  it('publishSession sigue rechazando una sesión estructurada sin circuitos', async () => {
+    const existing = existingSession({
+      coachStatus: 'draft',
+      pattern: 'empuje',
+      blocks: [],
+    });
+    const { service } = setup(existing);
+
+    await expect(
+      service.publishSession(existing.id, ATHLETE, admin()),
+    ).rejects.toThrow('No se puede publicar una sesión sin circuitos.');
+  });
 });

@@ -22,6 +22,11 @@ export type MacroWeekLike = {
   weekIndex?: number | null;
 };
 
+/** Sesión libre (notas, sin circuitos). No confundir con extra estructurada (`templateId: libre`). */
+export function isLibreSessionPattern(pattern?: string | null): boolean {
+  return (pattern ?? '').trim() === 'libre';
+}
+
 /** IDs de template del origen no sirven en otro alumno ni en programas grupales. */
 export function resolveCopiedTemplateAnchor(params: {
   sourceTemplateId?: string | null;

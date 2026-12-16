@@ -9,6 +9,7 @@ import {
   mapCopiedSessionDate,
   nextSessionOrdinal,
   resolveCopiedTemplateAnchor,
+  isLibreSessionPattern,
 } from './session-copy.util';
 
 describe('cloneBlocksForCopy', () => {
@@ -171,6 +172,14 @@ describe('buildCopiedWeekLabel / ordinals / safety count', () => {
         {},
       ]),
     ).toBe(1);
+  });
+});
+
+describe('isLibreSessionPattern', () => {
+  it('distingue sesión libre de extra estructurada', () => {
+    expect(isLibreSessionPattern('libre')).toBe(true);
+    expect(isLibreSessionPattern(' empuje ')).toBe(false);
+    expect(isLibreSessionPattern(null)).toBe(false);
   });
 });
 
