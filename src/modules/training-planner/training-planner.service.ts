@@ -884,6 +884,11 @@ export class TrainingPlannerService {
       // Se fuerza draft; el cliente verá safetyConflicts y coachStatus=draft
     }
 
+    // existing y entity son el mismo objeto en un update: hay que comparar
+    // el contenido ANTES del Object.assign, si no lastSavedBy nunca cambia.
+    const routineUnchanged =
+      existing != null && isRoutineContentUnchanged(existing, data, blocks);
+
     Object.assign(entity, {
       athleteId: data.athleteId,
       macroPlanId: data.macroPlanId ?? null,
@@ -923,25 +928,19 @@ export class TrainingPlannerService {
       groupProgramId: existing?.groupProgramId ?? null,
       groupProgramSlotId: existing?.groupProgramSlotId ?? null,
       isCustomized:
-        existing?.groupProgramId &&
-        existing != null &&
-        !isRoutineContentUnchanged(existing, data, blocks)
+        existing?.groupProgramId && existing != null && !routineUnchanged
           ? true
           : (existing?.isCustomized ?? false),
     });
 
     if (actor && isStaff) {
       const displayName = formatStaffDisplayName(actor);
-      if (isNew) {
+      if (isNew || !entity.createdByUserId) {
         entity.createdByUserId = actor.id;
         entity.createdByName = displayName;
       }
       // lastSavedBy* solo refleja ediciones de rutina, no marcas de asistencia.
-      const skipLastSavedAttribution =
-        !isNew &&
-        existing != null &&
-        isRoutineContentUnchanged(existing, data, blocks);
-      if (!skipLastSavedAttribution) {
+      if (isNew || !routineUnchanged) {
         entity.lastSavedByUserId = actor.id;
         entity.lastSavedByName = displayName;
       }
@@ -2778,8 +2777,13 @@ export class TrainingPlannerService {
     }
 
     entity.coachStatus = 'published';
+    const displayName = formatStaffDisplayName(actor);
+    if (!entity.createdByUserId) {
+      entity.createdByUserId = actor.id;
+      entity.createdByName = displayName;
+    }
     entity.lastSavedByUserId = actor.id;
-    entity.lastSavedByName = formatStaffDisplayName(actor);
+    entity.lastSavedByName = displayName;
     const saved = await this.sessionRepo.save(entity);
     return this.serializeSession(saved, { includePrivate: true });
   }

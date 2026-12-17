@@ -92,7 +92,7 @@ function savePayload(
   };
 }
 
-function setup(existing: STPSessionInstance) {
+function setup(existing: STPSessionInstance | null) {
   const sessionRepo = {
     find: jest.fn(),
     findOne: jest.fn(async () => existing),
@@ -250,5 +250,83 @@ describe('TrainingPlannerService.saveSession after copy/publish', () => {
     await expect(
       service.publishSession(existing.id, ATHLETE, admin()),
     ).rejects.toThrow('No se puede publicar una sesión sin circuitos.');
+  });
+});
+
+describe('TrainingPlannerService.saveSession staff attribution', () => {
+  const coach = admin();
+
+  it('una sesión nueva sella creador y último ajuste con el usuario logueado', async () => {
+    const { service, sessionRepo } = setup(null);
+    const payload = savePayload(existingSession({ id: 'session-new' }), {
+      id: 'session-new',
+    });
+
+    await service.saveSession(payload as never, coach);
+
+    const saved = sessionRepo.save.mock.calls[0][0] as STPSessionInstance;
+    expect(saved.createdByUserId).toBe(coach.id);
+    expect(saved.createdByName).toBe('Coach Test');
+    expect(saved.lastSavedByUserId).toBe(coach.id);
+    expect(saved.lastSavedByName).toBe('Coach Test');
+  });
+
+  it('una sesión legacy sin creador backfillea creador y ajustes al guardar', async () => {
+    const existing = existingSession({
+      createdByUserId: null,
+      createdByName: null,
+      lastSavedByUserId: null,
+      lastSavedByName: null,
+    });
+    const { service, sessionRepo } = setup(existing);
+
+    await service.saveSession(
+      savePayload(existing, { notes: 'ajuste' }) as never,
+      coach,
+    );
+
+    const saved = sessionRepo.save.mock.calls[0][0] as STPSessionInstance;
+    expect(saved.createdByUserId).toBe(coach.id);
+    expect(saved.createdByName).toBe('Coach Test');
+    expect(saved.lastSavedByUserId).toBe(coach.id);
+    expect(saved.lastSavedByName).toBe('Coach Test');
+  });
+
+  it('si ya hay creador, un ajuste solo cambia lastSavedBy', async () => {
+    const existing = existingSession({
+      createdByUserId: '11111111-1111-4111-8111-111111111111',
+      createdByName: 'Ana Perez',
+      lastSavedByUserId: '11111111-1111-4111-8111-111111111111',
+      lastSavedByName: 'Ana Perez',
+    });
+    const { service, sessionRepo } = setup(existing);
+
+    await service.saveSession(
+      savePayload(existing, { notes: 'otro ajuste' }) as never,
+      coach,
+    );
+
+    const saved = sessionRepo.save.mock.calls[0][0] as STPSessionInstance;
+    expect(saved.createdByUserId).toBe('11111111-1111-4111-8111-111111111111');
+    expect(saved.createdByName).toBe('Ana Perez');
+    expect(saved.lastSavedByUserId).toBe(coach.id);
+    expect(saved.lastSavedByName).toBe('Coach Test');
+  });
+
+  it('publishSession backfillea creador si faltaba', async () => {
+    const existing = existingSession({
+      coachStatus: 'draft',
+      createdByUserId: null,
+      createdByName: null,
+    });
+    const { service, sessionRepo } = setup(existing);
+
+    await service.publishSession(existing.id, ATHLETE, coach);
+
+    const saved = sessionRepo.save.mock.calls[0][0] as STPSessionInstance;
+    expect(saved.createdByUserId).toBe(coach.id);
+    expect(saved.createdByName).toBe('Coach Test');
+    expect(saved.lastSavedByUserId).toBe(coach.id);
+    expect(saved.lastSavedByName).toBe('Coach Test');
   });
 });

@@ -91,7 +91,19 @@ type LatestPlannedAthlete = {
   sessionCount: number;
   createdByUserId: string | null;
   createdByName: string | null;
+  lastSavedByUserId: string | null;
+  lastSavedByName: string | null;
 };
+
+function resolveLatestPlanAuthor(row: LatestPlannedAthlete): {
+  userId: string | null;
+  name: string | null;
+} {
+  if (row.createdByUserId || row.createdByName) {
+    return { userId: row.createdByUserId, name: row.createdByName };
+  }
+  return { userId: row.lastSavedByUserId, name: row.lastSavedByName };
+}
 
 @Injectable()
 export class CompanyService {
@@ -1264,8 +1276,8 @@ export class CompanyService {
 
   /**
    * Alumnos del centro con al menos una sesión planificada, agrupados por el
-   * autor de su sesión más reciente. Solo se listan entrenadores con membresía
-   * activa en este centro; planes de alguien de otro gimnasio van a sin asignar.
+   * autor de su sesión más reciente (createdBy, o lastSavedBy si createdBy falta).
+   * Si hay nombre de autor, el alumno no va a "sin entrenador".
    */
   public async getTrainerAthleteRoster(companyId: string, actorId: string) {
     const company = await this.companyRepository.findOne({
@@ -1295,22 +1307,16 @@ export class CompanyService {
       : [];
     const staffById = new Map(staffUsers.map((user) => [user.id, user]));
     const membershipByUser = new Map(memberships.map((row) => [row.userId, row]));
-    const localStaffIds = new Set(
-      memberships
-        .filter((row) => row.status === StaffMembershipStatus.ACTIVE)
-        .map((row) => row.userId)
-        .filter((userId) => {
-          const member = staffById.get(userId);
-          return !!member && this.isStaffRole(member.role);
-        }),
-    );
 
     const athletesByAuthor = new Map<string | null, LatestPlannedAthlete[]>();
     for (const row of planned) {
-      const key =
-        row.createdByUserId && localStaffIds.has(row.createdByUserId)
-          ? row.createdByUserId
-          : null;
+      const author = resolveLatestPlanAuthor(row);
+      let key: string | null = null;
+      if (author.userId) {
+        key = author.userId;
+      } else if (author.name) {
+        key = `name:${author.name}`;
+      }
       const list = athletesByAuthor.get(key) ?? [];
       list.push(row);
       athletesByAuthor.set(key, list);
@@ -1351,12 +1357,14 @@ export class CompanyService {
       if (authored.length === 0 && (!isCoachRole || !isActive)) return;
 
       included.add(userId);
-      const authoredName = authored.find((row) => row.createdByName)?.createdByName;
+      const authoredName =
+        authored.find((row) => row.createdByName)?.createdByName ??
+        authored.find((row) => row.lastSavedByName)?.lastSavedByName;
       trainers.push({
         userId,
         name: member
           ? `${member.name} ${member.lastName}`.trim()
-          : authoredName?.trim() || 'Entrenador',
+          : authoredName?.trim() || userId.replace(/^name:/, '') || 'Entrenador',
         role,
         membershipStatus: membership?.status ?? null,
         athletes: authored.map(toAthlete),
@@ -1368,6 +1376,10 @@ export class CompanyService {
       const member = staffById.get(membership.userId);
       if (!member || !this.isStaffRole(member.role)) continue;
       pushAuthor(membership.userId);
+    }
+
+    for (const key of athletesByAuthor.keys()) {
+      if (key) pushAuthor(key);
     }
 
     trainers.sort((a, b) => a.name.localeCompare(b.name, 'es'));
@@ -1384,8 +1396,9 @@ export class CompanyService {
     const planned = await this.loadLatestPlannedAthletes(company);
     const counts = new Map<string, number>();
     for (const row of planned) {
-      if (!row.createdByUserId) continue;
-      counts.set(row.createdByUserId, (counts.get(row.createdByUserId) ?? 0) + 1);
+      const author = resolveLatestPlanAuthor(row);
+      if (!author.userId) continue;
+      counts.set(author.userId, (counts.get(author.userId) ?? 0) + 1);
     }
     return counts;
   }
@@ -1413,6 +1426,8 @@ export class CompanyService {
         athlete_id AS "athleteId",
         created_by_user_id AS "createdByUserId",
         created_by_name AS "createdByName",
+        last_saved_by_user_id AS "lastSavedByUserId",
+        last_saved_by_name AS "lastSavedByName",
         scheduled_date AS "scheduledDate",
         week_label AS "weekLabel",
         phase AS "phase",
@@ -1447,6 +1462,9 @@ export class CompanyService {
       const createdByUserId = row.createdByUserId
         ? String(row.createdByUserId)
         : null;
+      const lastSavedByUserId = row.lastSavedByUserId
+        ? String(row.lastSavedByUserId)
+        : null;
       return {
         athleteId,
         name: nameById.get(athleteId) || 'Sin nombre',
@@ -1457,6 +1475,8 @@ export class CompanyService {
         sessionCount: countByAthlete.get(athleteId) ?? 1,
         createdByUserId,
         createdByName: row.createdByName ? String(row.createdByName) : null,
+        lastSavedByUserId,
+        lastSavedByName: row.lastSavedByName ? String(row.lastSavedByName) : null,
       };
     });
   }

@@ -1757,6 +1757,10 @@ export class GroupProgramService {
       session.safetyConflicts = safety.conflicts;
       session.coachStatus =
         safety.conflicts.length > 0 ? 'draft' : 'published';
+      if (!session.createdByUserId) {
+        session.createdByUserId = actor.id;
+        session.createdByName = staffName(actor);
+      }
       session.lastSavedByUserId = actor.id;
       session.lastSavedByName = staffName(actor);
       return session;
