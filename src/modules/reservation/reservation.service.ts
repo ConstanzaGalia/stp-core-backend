@@ -291,7 +291,7 @@ export class ReservationsService {
     const sameDayReservation = await sameDayQb.getCount();
 
     if (sameDayReservation > 0) {
-      throw new BadRequestException(ReservationService.SAME_DAY_RESERVATION_MESSAGE);
+      throw new BadRequestException(ReservationsService.SAME_DAY_RESERVATION_MESSAGE);
     }
   }
 
@@ -899,7 +899,7 @@ export class ReservationsService {
           const response = error.getResponse();
           const reason = typeof response === 'string'
             ? response
-            : (response as { message?: string })?.message || ReservationService.SAME_DAY_RESERVATION_MESSAGE;
+            : (response as { message?: string })?.message || ReservationsService.SAME_DAY_RESERVATION_MESSAGE;
           return { canModify: false, reason: Array.isArray(reason) ? reason[0] : reason };
         }
         throw error;
