@@ -33,6 +33,12 @@ import { TimeSlotGeneration } from '../../entities/time-slot-generation.entity';
 import { WaitlistReservation } from '../../entities/waitlist-reservation.entity';
 import { getStpOperatingCompanyId } from '../../common/constants/stp-operating-company';
 import { PeriodCreditsService } from './period-credits.service';
+import {
+  aggregateExpensesByTemplateMonth,
+  sumMonthPaidAmounts,
+  templateMonthKey,
+  type FixedExpenseForTotals,
+} from './fixed-expense-totals.util';
 
 export type PublicOperatingPlan = {
   id: string;
@@ -4135,6 +4141,18 @@ export class PaymentsService {
     month: number,
     expenseId: string,
   ): Promise<void> {
+    const monthStart = new Date(year, month - 1, 1);
+    const monthEnd = new Date(year, month, 0, 23, 59, 59, 999);
+    const remaining = await this.expenseRepository.find({
+      where: {
+        company: { id: companyId },
+        fixedExpenseTemplate: { id: templateId },
+        date: Between(monthStart, monthEnd),
+        id: Not(expenseId),
+      },
+      order: { date: 'DESC' },
+    });
+
     const statusRow = await this.fixedExpenseMonthStatusRepository.findOne({
       where: {
         company: { id: companyId },
@@ -4144,6 +4162,19 @@ export class PaymentsService {
       },
       relations: ['expense'],
     });
+
+    if (remaining.length > 0) {
+      if (!statusRow) {
+        await this.syncExpenseToChecklist(remaining[0], companyId, templateId);
+        return;
+      }
+      statusRow.status = FixedExpenseMonthStatusValue.PAID;
+      statusRow.source = FixedExpenseMonthSource.EXPENSE;
+      statusRow.expense = remaining[0];
+      statusRow.note = null;
+      await this.fixedExpenseMonthStatusRepository.save(statusRow);
+      return;
+    }
 
     if (!statusRow) return;
 
@@ -4250,17 +4281,24 @@ export class PaymentsService {
       statusMap.set(`${templateId}-${s.month}`, s);
     }
 
-    const expenseByTemplateMonth = new Map<string, Expense>();
-    for (const expense of yearExpenses) {
+    const expensesForTotals: FixedExpenseForTotals[] = yearExpenses.flatMap((expense) => {
       const templateId = expense.fixedExpenseTemplate?.id;
-      if (!templateId) continue;
-      const { month } = getYearMonthFromDate(toCalendarDateString(expense.date));
-      if (month < 1 || month > 12) continue;
-      const key = `${templateId}-${month}`;
-      if (!expenseByTemplateMonth.has(key)) {
-        expenseByTemplateMonth.set(key, expense);
-      }
-    }
+      if (!templateId) return [];
+      return [{
+        id: expense.id,
+        amount: expense.amount,
+        currency: expense.currency,
+        date: expense.date,
+        templateId,
+      }];
+    });
+    const defaultCurrencyByTemplate = new Map(
+      templates.map((template) => [template.id, template.defaultCurrency || 'ARS']),
+    );
+    const aggregatedByTemplateMonth = aggregateExpensesByTemplateMonth(
+      expensesForTotals,
+      defaultCurrencyByTemplate,
+    );
 
     const rows = templates.map((template) => {
       const months: Record<number, {
@@ -4271,34 +4309,36 @@ export class PaymentsService {
         expenseAmount?: number;
         expenseCurrency?: string;
         expenseDate?: string;
+        expenseCount?: number;
+        amountsByCurrency?: { currency: string; amount: number }[];
       }> = {};
 
       for (let month = 1; month <= 12; month++) {
         const s = statusMap.get(`${template.id}-${month}`);
-        const linkedExpense = s?.expense ?? expenseByTemplateMonth.get(`${template.id}-${month}`);
+        const aggregated = aggregatedByTemplateMonth.get(templateMonthKey(template.id, month));
+        const amountFields = aggregated
+          ? {
+              expenseId: aggregated.expenseId,
+              expenseAmount: aggregated.expenseAmount,
+              expenseCurrency: aggregated.expenseCurrency,
+              expenseDate: aggregated.expenseDate,
+              expenseCount: aggregated.expenseCount,
+              ...(aggregated.amountsByCurrency.length > 1
+                ? { amountsByCurrency: aggregated.amountsByCurrency }
+                : {}),
+            }
+          : {};
         if (!s) {
           months[month] = {
             status: FixedExpenseMonthStatusValue.PENDING,
-            ...(linkedExpense
-              ? {
-                  expenseId: linkedExpense.id,
-                  expenseAmount: Number(linkedExpense.amount),
-                  expenseCurrency: linkedExpense.currency || 'ARS',
-                  expenseDate: toCalendarDateString(linkedExpense.date),
-                }
-              : {}),
+            ...amountFields,
           };
         } else {
           months[month] = {
             status: s.status,
             source: s.source ?? undefined,
             note: s.note ?? undefined,
-            expenseId: linkedExpense?.id,
-            expenseAmount: linkedExpense ? Number(linkedExpense.amount) : undefined,
-            expenseCurrency: linkedExpense?.currency || template.defaultCurrency || 'ARS',
-            expenseDate: linkedExpense?.date
-              ? toCalendarDateString(linkedExpense.date)
-              : undefined,
+            ...amountFields,
           };
         }
       }
@@ -4321,23 +4361,57 @@ export class PaymentsService {
   async getFixedExpenseMonthSummary(companyId: string, year: number, month: number) {
     const templates = await this.getFixedExpenseTemplates(companyId);
     if (templates.length === 0) {
-      return { year, month, paid: 0, total: 0 };
+      return { year, month, paid: 0, total: 0, paidAmount: 0, paidCurrency: 'ARS' };
     }
 
-    const statuses = await this.fixedExpenseMonthStatusRepository.find({
-      where: {
-        company: { id: companyId },
-        year,
-        month,
-        status: FixedExpenseMonthStatusValue.PAID,
-      },
-    });
+    const monthStart = new Date(year, month - 1, 1);
+    const monthEnd = new Date(year, month, 0, 23, 59, 59, 999);
+    const activeTemplateIds = new Set(templates.map((template) => template.id));
+
+    const [statuses, monthExpenses] = await Promise.all([
+      this.fixedExpenseMonthStatusRepository.find({
+        where: {
+          company: { id: companyId },
+          year,
+          month,
+          status: FixedExpenseMonthStatusValue.PAID,
+        },
+      }),
+      this.expenseRepository.find({
+        where: {
+          company: { id: companyId },
+          date: Between(monthStart, monthEnd),
+          fixedExpenseTemplate: Not(IsNull()),
+        },
+        relations: ['fixedExpenseTemplate'],
+      }),
+    ]);
+
+    const totals = sumMonthPaidAmounts(
+      monthExpenses.flatMap((expense) => {
+        const templateId = expense.fixedExpenseTemplate?.id;
+        if (!templateId || !activeTemplateIds.has(templateId)) return [];
+        return [{
+          id: expense.id,
+          amount: expense.amount,
+          currency: expense.currency,
+          date: expense.date,
+          templateId,
+        }];
+      }),
+      year,
+      month,
+    );
 
     return {
       year,
       month,
       paid: statuses.length,
       total: templates.length,
+      paidAmount: totals.paidAmount,
+      paidCurrency: totals.paidCurrency,
+      ...(totals.paidAmountArs != null ? { paidAmountArs: totals.paidAmountArs } : {}),
+      ...(totals.paidAmountUsd != null ? { paidAmountUsd: totals.paidAmountUsd } : {}),
     };
   }
 
