@@ -237,4 +237,19 @@ export class PlaceGroupProgramAthletesDto {
   @IsOptional()
   @IsString()
   startDate?: string;
+
+  /** Días del lote (aplican a todos salvo override en perAthlete). */
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(5)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  trainingDays?: number[];
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AthleteTrainingDaysDto)
+  perAthlete?: AthleteTrainingDaysDto[];
 }
