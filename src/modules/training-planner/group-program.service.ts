@@ -421,6 +421,10 @@ export class GroupProgramService {
     );
     const uniqueIds = [...new Set(dto.athleteIds)];
     const today = calendarDateInArgentina();
+    const enrollmentYmd =
+      dto.startDate && /^\d{4}-\d{2}-\d{2}$/.test(dto.startDate)
+        ? dto.startDate.slice(0, 10)
+        : today;
     const programStart = this.programStartDate(program);
     for (const athleteId of uniqueIds) {
       await this.planner.assertCanAccessTrainingAthlete(actor, athleteId, true);
@@ -430,7 +434,7 @@ export class GroupProgramService {
       });
       const scheduleAnchorDate = resolveEnrollmentScheduleAnchor(
         programStart,
-        today,
+        enrollmentYmd,
       );
       if (!row) {
         row = this.enrollRepo.create({
@@ -448,7 +452,7 @@ export class GroupProgramService {
         row.trainingDays = trainingDays;
       } else {
         row.trainingDays = trainingDays;
-        if (!row.scheduleAnchorDate) {
+        if (dto.startDate || !row.scheduleAnchorDate) {
           row.scheduleAnchorDate = scheduleAnchorDate;
         }
         row.startWeekIndex = 1;
@@ -525,9 +529,13 @@ export class GroupProgramService {
       maxSessions,
     );
     const today = calendarDateInArgentina();
+    const enrollmentYmd =
+      dto.startDate && /^\d{4}-\d{2}-\d{2}$/.test(dto.startDate)
+        ? dto.startDate.slice(0, 10)
+        : today;
     const scheduleAnchorDate = resolveEnrollmentScheduleAnchor(
       this.programStartDate(targetProgram),
-      today,
+      enrollmentYmd,
     );
 
     let target = await this.enrollRepo.findOne({
@@ -1063,6 +1071,27 @@ export class GroupProgramService {
     return weeks;
   }
 
+  /** Semanas del programa con al menos una sesión en borrador. */
+  private async loadDraftWeekIndexes(
+    programId: string,
+  ): Promise<Set<number>> {
+    const drafts = await this.sessionRepo
+      .createQueryBuilder('s')
+      .select('DISTINCT s.macro_week_id', 'macroWeekId')
+      .where('s.group_program_id = :programId', { programId })
+      .andWhere('(s.coach_status IS NULL OR s.coach_status <> :published)', {
+        published: 'published',
+      })
+      .andWhere('s.deleted_at IS NULL')
+      .getRawMany<{ macroWeekId: string }>();
+    const weeks = new Set<number>();
+    for (const row of drafts) {
+      const match = String(row.macroWeekId ?? '').match(/-w-(\d+)$/);
+      if (match) weeks.add(Number(match[1]));
+    }
+    return weeks;
+  }
+
   private async syncAllSessionsForProgram(programId: string, actor: User) {
     const enrollments = await this.enrollRepo.find({
       where: { programId, status: 'active' },
@@ -1254,12 +1283,23 @@ export class GroupProgramService {
       string,
       {
         phase: string;
-        programs: Array<{ id: string; name: string; weeksCount: number }>;
+        programs: Array<{
+          id: string;
+          name: string;
+          weeksCount: number;
+          draftWeekIndexes: number[];
+        }>;
         athleteCount: number;
         completedCount: number;
         awaitingPublishCount: number;
       }
     >();
+
+    const draftWeeksByProgram = new Map<string, number[]>();
+    for (const programId of programIds) {
+      const weeks = await this.loadDraftWeekIndexes(programId);
+      draftWeeksByProgram.set(programId, [...weeks].sort((a, b) => a - b));
+    }
 
     for (const program of programs) {
       const key = program.phase || 'sin_fase';
@@ -1274,6 +1314,7 @@ export class GroupProgramService {
         id: program.id,
         name: program.name,
         weeksCount: program.weeksCount,
+        draftWeekIndexes: draftWeeksByProgram.get(program.id) ?? [],
       });
       phaseBuckets.set(key, bucket);
     }
@@ -1306,10 +1347,21 @@ export class GroupProgramService {
     actor: User,
   ) {
     const target = await this.requireProgram(companyId, programId);
-    const trainingDays =
+    const defaultDays =
       target.trainingDays?.length > 0
         ? target.trainingDays
         : defaultTrainingDaysForFrequency(target.sessionsPerWeek ?? 3);
+    const batchDays =
+      dto.trainingDays && dto.trainingDays.length > 0
+        ? dto.trainingDays
+        : defaultDays;
+    const perAthleteMap = new Map(
+      (dto.perAthlete ?? []).map((row) => [row.athleteId, row.trainingDays]),
+    );
+    const shouldUpdateExisting =
+      Boolean(dto.startDate) ||
+      Boolean(dto.trainingDays?.length) ||
+      Boolean(dto.perAthlete?.length);
 
     let enrolled = 0;
     let transferred = 0;
@@ -1321,6 +1373,7 @@ export class GroupProgramService {
       const athleteId = item.athleteId;
       if (!athleteId || seen.has(athleteId)) continue;
       seen.add(athleteId);
+      const trainingDays = perAthleteMap.get(athleteId) ?? batchDays;
 
       try {
         const active = await this.enrollRepo.findOne({
@@ -1333,6 +1386,18 @@ export class GroupProgramService {
         });
 
         if (decision.kind === 'skip') {
+          if (shouldUpdateExisting) {
+            await this.enrollAthletes(
+              companyId,
+              programId,
+              {
+                athleteIds: [athleteId],
+                trainingDays,
+                ...(dto.startDate ? { startDate: dto.startDate } : {}),
+              },
+              actor,
+            );
+          }
           skipped += 1;
           continue;
         }
@@ -1341,7 +1406,11 @@ export class GroupProgramService {
           await this.enrollAthletes(
             companyId,
             programId,
-            { athleteIds: [athleteId], trainingDays },
+            {
+              athleteIds: [athleteId],
+              trainingDays,
+              ...(dto.startDate ? { startDate: dto.startDate } : {}),
+            },
             actor,
           );
           enrolled += 1;
@@ -1352,7 +1421,11 @@ export class GroupProgramService {
           companyId,
           decision.fromProgramId,
           athleteId,
-          { targetProgramId: programId },
+          {
+            targetProgramId: programId,
+            trainingDays,
+            ...(dto.startDate ? { startDate: dto.startDate } : {}),
+          },
           actor,
         );
         transferred += 1;

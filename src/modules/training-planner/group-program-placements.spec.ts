@@ -54,7 +54,7 @@ describe('GroupProgramService.placeAthletes', () => {
       'company-1',
       'source',
       'a2',
-      { targetProgramId: 'target' },
+      { targetProgramId: 'target', trainingDays: [0, 2, 4] },
       expect.anything(),
     );
     expect(result).toMatchObject({
@@ -85,5 +85,43 @@ describe('GroupProgramService.placeAthletes', () => {
 
     expect(result.enrolled).toBe(1);
     expect(result.errors).toEqual([{ athleteId: 'bad', error: 'sin acceso' }]);
+  });
+
+  it('pasa fecha, días del lote y override por alumno', async () => {
+    const { service, enrollRepo } = buildService();
+    enrollRepo.findOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ programId: 'source', athleteId: 'a2', status: 'active' });
+
+    const dto = Object.assign(new PlaceGroupProgramAthletesDto(), {
+      athletes: [{ athleteId: 'a1' }, { athleteId: 'a2', fromProgramId: 'source' }],
+      startDate: '2026-12-21',
+      trainingDays: [0, 2, 4],
+      perAthlete: [{ athleteId: 'a2', trainingDays: [1, 3, 5] }],
+    });
+
+    await service.placeAthletes('company-1', 'target', dto, { id: 'coach' });
+
+    expect(service.enrollAthletes).toHaveBeenCalledWith(
+      'company-1',
+      'target',
+      {
+        athleteIds: ['a1'],
+        trainingDays: [0, 2, 4],
+        startDate: '2026-12-21',
+      },
+      expect.anything(),
+    );
+    expect(service.transferAthlete).toHaveBeenCalledWith(
+      'company-1',
+      'source',
+      'a2',
+      {
+        targetProgramId: 'target',
+        trainingDays: [1, 3, 5],
+        startDate: '2026-12-21',
+      },
+      expect.anything(),
+    );
   });
 });

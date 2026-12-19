@@ -4,6 +4,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   Min,
   ArrayMinSize,
@@ -11,6 +12,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
 export class CreateGroupProgramDto {
   @IsString()
@@ -169,6 +172,12 @@ export class EnrollGroupProgramDto {
   @IsInt()
   @Min(1)
   startWeekIndex?: number;
+
+  /** Fecha de inicio del atleta (YYYY-MM-DD); ancla = lunes de esa semana. */
+  @IsOptional()
+  @IsString()
+  @Matches(DATE_ONLY, { message: 'startDate debe ser YYYY-MM-DD' })
+  startDate?: string;
 }
 
 export class TransferGroupProgramDto {
@@ -181,6 +190,11 @@ export class TransferGroupProgramDto {
   @ArrayMaxSize(5)
   @IsInt({ each: true })
   trainingDays?: number[];
+
+  @IsOptional()
+  @IsString()
+  @Matches(DATE_ONLY, { message: 'startDate debe ser YYYY-MM-DD' })
+  startDate?: string;
 }
 
 export class PlaceGroupProgramAthleteDto {
@@ -199,4 +213,22 @@ export class PlaceGroupProgramAthletesDto {
   @ValidateNested({ each: true })
   @Type(() => PlaceGroupProgramAthleteDto)
   athletes: PlaceGroupProgramAthleteDto[];
+
+  @IsOptional()
+  @IsString()
+  @Matches(DATE_ONLY, { message: 'startDate debe ser YYYY-MM-DD' })
+  startDate?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(5)
+  @IsInt({ each: true })
+  trainingDays?: number[];
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AthleteTrainingDaysDto)
+  perAthlete?: AthleteTrainingDaysDto[];
 }
