@@ -1072,6 +1072,27 @@ export class GroupProgramService {
     return weeks;
   }
 
+  /** Semanas del programa con al menos una sesión en borrador. */
+  private async loadDraftWeekIndexes(
+    programId: string,
+  ): Promise<Set<number>> {
+    const drafts = await this.sessionRepo
+      .createQueryBuilder('s')
+      .select('DISTINCT s.macro_week_id', 'macroWeekId')
+      .where('s.group_program_id = :programId', { programId })
+      .andWhere('(s.coach_status IS NULL OR s.coach_status <> :published)', {
+        published: 'published',
+      })
+      .andWhere('s.deleted_at IS NULL')
+      .getRawMany<{ macroWeekId: string }>();
+    const weeks = new Set<number>();
+    for (const row of drafts) {
+      const match = String(row.macroWeekId ?? '').match(/-w-(\d+)$/);
+      if (match) weeks.add(Number(match[1]));
+    }
+    return weeks;
+  }
+
   private async countPlannedWeeks(programId: string): Promise<number> {
     const slots = await this.slotRepo.find({
       where: { programId },
@@ -1348,12 +1369,23 @@ export class GroupProgramService {
       string,
       {
         phase: string;
-        programs: Array<{ id: string; name: string; weeksCount: number }>;
+        programs: Array<{
+          id: string;
+          name: string;
+          weeksCount: number;
+          draftWeekIndexes: number[];
+        }>;
         athleteCount: number;
         completedCount: number;
         awaitingPublishCount: number;
       }
     >();
+
+    const draftWeeksByProgram = new Map<string, number[]>();
+    for (const programId of programIds) {
+      const weeks = await this.loadDraftWeekIndexes(programId);
+      draftWeeksByProgram.set(programId, [...weeks].sort((a, b) => a - b));
+    }
 
     for (const program of programs) {
       const key = program.phase || 'sin_fase';
@@ -1368,6 +1400,7 @@ export class GroupProgramService {
         id: program.id,
         name: program.name,
         weeksCount: program.weeksCount,
+        draftWeekIndexes: draftWeeksByProgram.get(program.id) ?? [],
       });
       phaseBuckets.set(key, bucket);
     }
@@ -1400,14 +1433,26 @@ export class GroupProgramService {
     actor: User,
   ) {
     const target = await this.requireProgram(companyId, programId);
-    const trainingDays =
+    const defaultDays =
       target.trainingDays?.length > 0
         ? target.trainingDays
         : defaultTrainingDaysForFrequency(target.sessionsPerWeek ?? 3);
+    const batchDays =
+      dto.trainingDays && dto.trainingDays.length > 0
+        ? dto.trainingDays
+        : defaultDays;
+    const perAthleteMap = new Map(
+      (dto.perAthlete ?? []).map((row) => [row.athleteId, row.trainingDays]),
+    );
+    const shouldUpdateExisting =
+      Boolean(dto.startDate) ||
+      Boolean(dto.trainingDays?.length) ||
+      Boolean(dto.perAthlete?.length);
 
     let enrolled = 0;
     let transferred = 0;
     let skipped = 0;
+    let updatedExisting = 0;
     const errors: Array<{ athleteId: string; error: string }> = [];
 
     const seen = new Set<string>();
@@ -1415,6 +1460,7 @@ export class GroupProgramService {
       const athleteId = item.athleteId;
       if (!athleteId || seen.has(athleteId)) continue;
       seen.add(athleteId);
+      const trainingDays = perAthleteMap.get(athleteId) ?? batchDays;
 
       try {
         const active = await this.enrollRepo.findOne({
@@ -1427,6 +1473,20 @@ export class GroupProgramService {
         });
 
         if (decision.kind === 'skip') {
+          if (shouldUpdateExisting) {
+            await this.enrollAthletes(
+              companyId,
+              programId,
+              {
+                athleteIds: [athleteId],
+                trainingDays,
+                ...(dto.startDate ? { startDate: dto.startDate } : {}),
+              },
+              actor,
+              { skipAutoPublish: true },
+            );
+            updatedExisting += 1;
+          }
           skipped += 1;
           continue;
         }
@@ -1453,6 +1513,7 @@ export class GroupProgramService {
           athleteId,
           {
             targetProgramId: programId,
+            trainingDays,
             ...(dto.startDate ? { startDate: dto.startDate } : {}),
           },
           actor,
@@ -1467,7 +1528,7 @@ export class GroupProgramService {
     }
 
     const autoPublish =
-      enrolled + transferred > 0
+      enrolled + transferred + updatedExisting > 0
         ? await this.autoPublishWeeksWithSlots(companyId, programId, actor)
         : { publishedWeeks: 0, failedSessions: 0 };
 

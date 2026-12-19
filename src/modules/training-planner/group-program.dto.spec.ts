@@ -83,4 +83,25 @@ describe('group-program DTOs', () => {
     const errors = await validate(dto);
     expect(errors).toEqual([]);
   });
+
+  it('acepta fecha y días en placements con forbidNonWhitelisted', async () => {
+    const dto = plainToInstance(PlaceGroupProgramAthletesDto, {
+      athletes: [{ athleteId: '11111111-1111-4111-8111-111111111111' }],
+      startDate: '2026-12-21',
+      trainingDays: ['0', '2', '4'],
+      perAthlete: [
+        {
+          athleteId: '11111111-1111-4111-8111-111111111111',
+          trainingDays: ['1', '3', '5'],
+        },
+      ],
+    });
+    const errors = await validate(dto, {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+    expect(errors).toEqual([]);
+    expect(dto.trainingDays).toEqual([0, 2, 4]);
+    expect(dto.perAthlete?.[0].trainingDays).toEqual([1, 3, 5]);
+  });
 });
